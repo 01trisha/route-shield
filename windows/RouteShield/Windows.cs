@@ -175,11 +175,49 @@ internal sealed class WelcomeWindow : ShieldWindow
     }
 }
 
+// Retain the native checkbox keyboard and accessibility behavior.
+internal sealed class SettingsToggle : CheckBox
+{
+    internal SettingsToggle(string title, bool selected)
+    {
+        AccessibleName = title;
+        Checked = selected;
+        Size = new Size(42, 24);
+        AutoSize = false;
+        Margin = new Padding(6, 0, 0, 0);
+    }
+
+    protected override void OnPaint(PaintEventArgs paint)
+    {
+        if (SystemInformation.HighContrast) { base.OnPaint(paint); return; }
+        paint.Graphics.Clear(BackColor);
+        paint.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        int inset = 2;
+        int diameter = Height - inset * 2;
+        var left = new Rectangle(inset, inset, diameter, diameter);
+        var right = new Rectangle(Width - diameter - inset, inset, diameter, diameter);
+        using var track = new GraphicsPath();
+        track.AddArc(left, 90, 180);
+        track.AddArc(right, 270, 180);
+        track.CloseFigure();
+        using var fill = new SolidBrush(Checked ? SystemColors.Highlight : Color.FromArgb(110, 117, 129));
+        paint.Graphics.FillPath(fill, track);
+        using var thumb = new SolidBrush(Enabled ? Color.White : Color.Gainsboro);
+        paint.Graphics.FillEllipse(thumb, Rectangle.Inflate(Checked ? right : left, -2, -2));
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(paint.Graphics, ClientRectangle);
+    }
+}
+
 internal sealed class SettingsWindow : ShieldWindow
 {
     private readonly CheckBox four, six, country, notify, close, sleep, startup;
     private readonly ComboBox language, details, mode, sleepMode;
     private readonly Button updateButton;
+    private readonly SettingsToggle mask;
+    private readonly Dictionary<Guid, AppClosingRule> ipRules;
+    private readonly Dictionary<Guid, AppClosingRule> sleepRules;
+    internal (Dictionary<Guid, AppClosingRule>, Dictionary<Guid, AppClosingRule>, bool) ExtraChoice =>
+        (ipRules, sleepRules, mask.Checked);
     private readonly TabControl tabs = new() { Dock = DockStyle.Fill };
 
     internal void ShowUpdate(Release? release, bool focus = false)
@@ -201,14 +239,17 @@ internal sealed class SettingsWindow : ShieldWindow
          notify.Checked, (NotificationDetails)details.SelectedIndex, close.Checked, sleep.Checked, (CloseMode)mode.SelectedIndex, (CloseMode)sleepMode.SelectedIndex);
 
     internal SettingsWindow(Preferences settings, Icon artwork, Func<NotificationDetails, Task> test,
-        Func<Task> update, Action<string> open, Action<string> error) : base(settings, artwork)
+        Func<Task> update, Action<string> open, Action<string> error, Diagnostics? diagnostics = null) : base(settings, artwork)
     {
         Text = T("Route Shield Settings", "Настройки Route Shield");
         ClientSize = new Size(595, 635);
         MinimumSize = new Size(505, 400);
         var general = AddTab(T("General", "Основные"));
         var notifications = AddTab(T("Notifications", "Уведомления"));
+        var diagnosticsTab = AddTab(T("Diagnostics", "Диагностика"));
         var about = AddTab(T("About Us", "О нас"));
+        ipRules = new(settings.IPClosingRules);
+        sleepRules = new(settings.SleepClosingRules);
 
         updateButton = Button(T("Check for Updates…", "Проверить обновления…"),
             async (sender, _) => await RunButton((Button)sender!, update));
@@ -216,46 +257,117 @@ internal sealed class SettingsWindow : ShieldWindow
         general.Controls.Add(Caption(T("Interface language", "Язык интерфейса")));
         language = Picker(["English", "Русский"], settings.Language == "ru" ? 1 : 0);
         general.Controls.Add(language);
-        startup = Check(T("Launch at sign-in", "Запускать при входе в Windows"), false);
+        startup = new SettingsToggle(T("Launch at sign-in", "Запускать при входе в Windows"), false);
         try { startup.Checked = WindowsApps.StartsAtLogin; }
         catch (Exception problem) when (TrayApplication.IsFileError(problem)) { startup.Enabled = false; }
-        close = Check(T("Close apps on IP changes", "Закрывать приложения при смене IP"), settings.ForceClose);
-        var startupHeading = Caption(T("Startup", "Автозапуск"));
-        startupHeading.Font = new Font(Font, FontStyle.Bold);
-        general.Controls.AddRange([startupHeading, startup]);
+        general.Controls.Add(Caption(T("Startup", "Автозапуск")));
+        general.Controls.Add(Card(general, [Row(T("Launch at sign-in", "Запускать при входе в Windows"), startup)]));
         general.Controls.Add(Caption(T("Show connection details", "Показывать информацию о соединении")));
-        four = Check("IPv4", settings.ShowIPv4);
-        six = Check("IPv6", settings.ShowIPv6);
-        country = Check(T("Connection country", "Страна соединения"), settings.ShowCountry);
-        general.Controls.AddRange([four, six, country]);
-        sleep = Check(T("Close apps when the computer goes to sleep", "Закрывать приложения при уходе в сон"), settings.CloseOnSleep);
-        mode = CloseModePicker(settings.ClosingMode);
+        four = new SettingsToggle("IPv4", settings.ShowIPv4);
+        six = new SettingsToggle("IPv6", settings.ShowIPv6);
+        country = new SettingsToggle(T("Connection country", "Страна соединения"), settings.ShowCountry);
+        general.Controls.Add(Card(general, [
+            Row("IPv4", four), Row("IPv6", six), Row(T("Connection country", "Страна соединения"), country)
+        ]));
+        close = new SettingsToggle(T("On IP change", "При смене IP"), settings.ForceClose);
+        sleep = new SettingsToggle(T("On sleep", "При уходе в сон"), settings.CloseOnSleep);
+        string[] modes = [T("Emergency", "Экстренное"), T("Safe", "Безопасное"),
+            T("Per app", "Для каждого приложения")];
+        mode = Picker(modes, (int)settings.ClosingMode);
+        sleepMode = Picker(modes, (int)settings.SleepClosingMode);
         var closing = Caption(T("Closing apps", "Закрытие приложений"));
         closing.Font = new Font(Font, FontStyle.Bold);
-        sleepMode = CloseModePicker(settings.SleepClosingMode);
-        mode.AccessibleName = T("Closing mode on IP change", "Режим закрытия при смене IP");
-        sleepMode.AccessibleName = T("Closing mode on sleep", "Режим закрытия при уходе в сон");
+        general.Controls.Add(closing);
+        AddClosingCard(close, mode, ipRules);
+        AddClosingCard(sleep, sleepMode, sleepRules);
         var sleepDetail = Caption(T("Closing the lid triggers this setting when the computer goes to sleep. Apps may need more time than the system allows.",
             "При закрытии крышки настройка срабатывает, если компьютер уходит в сон. Приложение может не успеть закрыться до сна."));
-        sleepDetail.MaximumSize = new Size(490, 0);
+        sleepDetail.MaximumSize = new Size(420, 0);
         sleepDetail.ForeColor = SystemColors.GrayText;
-        general.Controls.AddRange([closing, close, mode, sleep, sleepMode, CloseModeDescription(), sleepDetail]);
+        general.Controls.AddRange([CloseModeDescription(), sleepDetail]);
+
+        void AddClosingCard(CheckBox toggle, ComboBox picker, Dictionary<Guid, AppClosingRule> rules)
+        {
+            picker.Width = 175;
+            picker.AccessibleName = toggle.AccessibleName;
+            List<Control> rows = [Row(toggle.AccessibleName!, toggle, picker)];
+            foreach (var app in settings.Apps)
+            {
+                var rule = rules.GetValueOrDefault(app.Id) ?? new();
+                var enabled = new SettingsToggle(app.Name, rule.Enabled);
+                var method = CloseModePicker(rule.Mode);
+                method.AccessibleName += " · " + app.Name;
+                method.Width = 135;
+                void SaveRule() => rules[app.Id] = new(enabled.Checked, (CloseMode)method.SelectedIndex);
+                enabled.CheckedChanged += (_, _) => SaveRule();
+                method.SelectedIndexChanged += (_, _) => SaveRule();
+                using var icon = WindowsApps.IconFor(app);
+                var image = new PictureBox { Size = new Size(20, 20), SizeMode = PictureBoxSizeMode.Zoom,
+                    Image = icon.ToBitmap(), Margin = new Padding(0, 0, 8, 0) };
+                image.Disposed += (_, _) => image.Image?.Dispose();
+                rows.Add(Row(app.Name, enabled, method, image));
+            }
+            if (rows.Count == 1) rows.Add(Row(T("No apps added", "Список приложений пуст")));
+            var card = Card(general, rows);
+            general.Controls.Add(card);
+            picker.SelectedIndexChanged += (_, _) => UpdateRows();
+            card.VisibleChanged += (_, _) => UpdateRows();
+            void UpdateRows()
+            {
+                card.SuspendLayout();
+                foreach (Control row in card.Controls.Cast<Control>().Skip(1))
+                    row.Visible = picker.SelectedIndex == (int)CloseMode.Individual;
+                card.ResumeLayout();
+            }
+            UpdateRows();
+        }
         general.Controls.Add(Button(T("Open Configuration File…", "Открыть конфигурационный файл…"), (_, _) =>
         {
             if (File.Exists(Preferences.FilePath)) open(Preferences.FilePath);
             else error(T("The settings file has not been saved yet.", "Файл настроек ещё не сохранён."));
         }));
 
-        notify = Check(T("Notify when the IP changes", "Уведомлять о смене IP"), settings.Notify);
+        var notifyTitle = T("Notify when the IP changes", "Уведомлять о смене IP");
+        notify = new SettingsToggle(notifyTitle, settings.Notify);
         details = Picker(DetailOptions(), (int)settings.Details);
         var testButton = Button(T("Test Notification", "Проверить уведомление"),
             async (sender, _) => await RunButton((Button)sender!, () => test((NotificationDetails)details.SelectedIndex)));
         void SetNotificationControls() => details.Enabled = testButton.Enabled = notify.Checked;
         notify.CheckedChanged += (_, _) => SetNotificationControls();
         SetNotificationControls();
-        notifications.Controls.AddRange([notify, Caption(T("Notification details", "Содержимое уведомлений")), details, testButton]);
+        notifications.Controls.AddRange([Card(notifications, [Row(notifyTitle, notify)]), Caption(T("Notification details", "Содержимое уведомлений")), details, testButton]);
         notifications.Controls.Add(Button(T("Open Windows Notifications Settings", "Открыть параметры уведомлений Windows"),
             (_, _) => open("ms-settings:notifications")));
+
+        var maskTitle = T("Hide IP addresses on screen", "Скрывать IP-адреса на экране");
+        mask = new SettingsToggle(maskTitle, settings.MaskAddresses);
+        var journal = new TextBox
+        {
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = 428, Height = 290
+        };
+        var journalHelp = Caption(T("Last 150 entries from this session. The log omits IP addresses and file paths.",
+            "Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются."));
+        journalHelp.MaximumSize = new Size(420, 0);
+        diagnosticsTab.Controls.AddRange([Card(diagnosticsTab, [Row(maskTitle, mask)]), journalHelp, journal,
+            Button(T("Copy Diagnostics", "Скопировать диагностику"), (_, _) =>
+            {
+                if (diagnostics?.Text is { Length: > 0 } text) Clipboard.SetText(text);
+            })]);
+        void RefreshJournal()
+        {
+            if (diagnosticsTab.Visible)
+            {
+                journal.Text = diagnostics?.Text ?? "";
+                journal.SelectionStart = journal.TextLength;
+                journal.ScrollToCaret();
+            }
+        }
+        diagnosticsTab.VisibleChanged += (_, _) => RefreshJournal();
+        if (diagnostics is not null)
+        {
+            diagnostics.Changed += RefreshJournal;
+            Disposed += (_, _) => diagnostics.Changed -= RefreshJournal;
+        }
 
         about.Controls.Add(Caption("Route Shield " + Updates.Current));
         about.Controls.Add(Caption(T("Public IP monitoring and app launch checks.", "Мониторинг внешнего IP и проверка перед запуском приложений.")));
@@ -266,15 +378,23 @@ internal sealed class SettingsWindow : ShieldWindow
         var footer = Footer();
         var save = Button(T("Save", "Сохранить"), (_, _) =>
         {
-            bool enablingEmergency = mode.SelectedIndex == (int)CloseMode.Emergency &&
-                close.Checked && (!settings.ForceClose || settings.ClosingMode == CloseMode.Safe);
-            enablingEmergency |= sleepMode.SelectedIndex == (int)CloseMode.Emergency &&
-                sleep.Checked && (!settings.CloseOnSleep || settings.SleepClosingMode == CloseMode.Safe);
+            bool enablingEmergency = HasNewEmergencyRule(close.Checked, mode, ipRules, true) ||
+                HasNewEmergencyRule(sleep.Checked, sleepMode, sleepRules, false);
             if (!enablingEmergency || MessageBox.Show(this,
                 T("Tracked apps may lose unsaved changes. Enable force-quit?", "Несохранённые данные могут потеряться. Включить принудительное завершение?"),
                 "Route Shield", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                 DialogResult = DialogResult.OK;
         });
+        bool HasNewEmergencyRule(bool enabled, ComboBox picker, Dictionary<Guid, AppClosingRule> rules, bool ipChange)
+        {
+            if (!enabled) return false;
+            var previous = settings.ActiveClosingRules(ipChange);
+            return settings.Apps.Any(app =>
+                (picker.SelectedIndex == (int)CloseMode.Emergency ||
+                    picker.SelectedIndex == (int)CloseMode.Individual &&
+                    rules.GetValueOrDefault(app.Id) is { Enabled: true, Mode: CloseMode.Emergency }) &&
+                (!previous.TryGetValue(app.Id, out var before) || before != CloseMode.Emergency));
+        }
         var cancel = Button(T("Cancel", "Отмена"), (_, _) => DialogResult = DialogResult.Cancel);
         footer.Controls.AddRange([save, cancel]);
         Controls.Add(tabs);
@@ -290,6 +410,41 @@ internal sealed class SettingsWindow : ShieldWindow
             tabs.TabPages.Add(page);
             return column;
         }
+    }
+
+    private Control Card(FlowLayoutPanel parent, List<Control> rows)
+    {
+        var card = new TableLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1,
+            Width = 425, Padding = new Padding(1), CellBorderStyle = TableLayoutPanelCellBorderStyle.Single,
+            BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(225, 228, 234)
+        };
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        foreach (var row in rows) card.Controls.Add(row, 0, card.RowCount++);
+        void SizeCard() => card.Width = Math.Max(410, parent.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 8);
+        parent.ClientSizeChanged += (_, _) => SizeCard();
+        SizeCard();
+        return card;
+    }
+
+    private Control Row(string title, Control? toggle = null, Control? picker = null, Control? icon = null)
+    {
+        Color background = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(236, 239, 244);
+        var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(9, 6, 9, 6), BackColor = background,
+            ColumnCount = 4, RowCount = 1 };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        if (icon is not null) { icon.Anchor = AnchorStyles.Left; row.Controls.Add(icon, 0, 0); }
+        var label = new Label { Text = title, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+            MinimumSize = new Size(28, 26) };
+        row.Controls.Add(label, 1, 0);
+        if (picker is not null) { picker.Anchor = AnchorStyles.Right; row.Controls.Add(picker, 2, 0); }
+        if (toggle is not null) { toggle.Anchor = AnchorStyles.Right; toggle.BackColor = background; row.Controls.Add(toggle, 3, 0); }
+        return row;
     }
 
     private static async Task RunButton(Button button, Func<Task> action)
@@ -481,19 +636,23 @@ internal sealed class AppsWindow : ShieldWindow
 
 internal sealed class LaunchWindow : ShieldWindow
 {
-    internal LaunchWindow(Preferences settings, Icon artwork, TrackedApp app, Connection connection,
+    internal LaunchWindow(Preferences settings, Icon artwork, TrackedApp[] apps, Connection connection,
         Func<Addresses, (string?, string?), string> format) : base(settings, artwork)
     {
-        Text = T($"Open {app.Name}", $"Открыть {app.Name}");
-        ClientSize = new Size(630, 315);
+        string title = apps.Length == 1 ? T($"Open {apps[0].Name}", $"Открыть {apps[0].Name}") :
+            T($"Open apps ({apps.Length})", $"Открыть приложения ({apps.Length})");
+        Text = title;
+        ClientSize = new Size(630, apps.Length > 1 ? 365 : 315);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
         var body = Column();
-        var heading = Caption(T($"Open {app.Name}?", $"Открыть «{app.Name}»?"));
+        var heading = Caption(title + "?");
         heading.Font = new Font(Font.FontFamily, 15, FontStyle.Bold);
-        var guidance = Caption(T("Check the connection before opening the app.", "Проверьте соединение перед запуском приложения."));
+        var names = Caption(string.Join(", ", apps.Select(app => app.Name)));
+        names.Visible = apps.Length > 1;
+        var guidance = Caption(T("Check the connection before opening.", "Проверьте соединение перед запуском."));
         var result = Caption(T("Checking public IP…", "Проверка внешнего IP…"));
         var detailsFont = new Font(Font, FontStyle.Bold);
         guidance.Font = result.Font = detailsFont;
@@ -501,16 +660,16 @@ internal sealed class LaunchWindow : ShieldWindow
         body.SizeChanged += (_, _) =>
         {
             var width = Math.Max(1, body.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 6);
-            foreach (var label in new[] { heading, guidance, result }) label.MaximumSize = new Size(width, 0);
+            foreach (var label in new[] { heading, names, guidance, result }) label.MaximumSize = new Size(width, 0);
         };
-        using var appIcon = WindowsApps.IconFor(app);
+        using var appIcon = apps.Length == 1 ? WindowsApps.IconFor(apps[0]) : (Icon)artwork.Clone();
         var image = new PictureBox
         {
-            Image = appIcon.ToBitmap(), AccessibleName = app.Name,
+            Image = appIcon.ToBitmap(), AccessibleName = string.Join(", ", apps.Select(app => app.Name)),
             SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(108, 108), Anchor = AnchorStyles.None
         };
         image.Disposed += (_, _) => image.Image?.Dispose();
-        body.Controls.AddRange([heading, guidance, result]);
+        body.Controls.AddRange([heading, names, guidance, result]);
         content.Controls.Add(body, 0, 0);
         content.Controls.Add(image, 1, 0);
         var footer = Footer();

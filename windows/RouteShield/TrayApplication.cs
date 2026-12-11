@@ -20,6 +20,11 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly Timer alertTimer = new() { Interval = 10000 };
     private readonly Queue<(string Title, string Body, Action? Click)> alerts = new();
     private readonly Monitor monitor;
+    private readonly Diagnostics diagnostics;
+    private HashSet<Guid> running = [];
+    private Guid[] reopenApps = [];
+    private Guid[]? shownReopenApps;
+    private DateTimeOffset? lastChange;
     private readonly Dictionary<Guid, Bitmap> menuImages = [];
     private readonly Dictionary<string, string[]> countryNames;
     private Form? dialog;
@@ -31,6 +36,7 @@ internal sealed class TrayApplication : ApplicationContext
     private ToolStripControlHost? updateBanner;
     private string? bannerTag, bannerLanguage;
     private int connectionRevision;
+    private ToolStripMenuItem? detailsMenu;
 
     internal TrayApplication(Preferences settings, SynchronizationContext ui)
     {
@@ -52,8 +58,23 @@ internal sealed class TrayApplication : ApplicationContext
             click?.Invoke();
         };
         alertTimer.Tick += (_, _) => AdvanceAlert();
-        menu.Opening += (_, _) => { if (dialog is null) _ = Refresh(); };
-        monitor = new(connection, settings, ui);
+        diagnostics = new(settings);
+        monitor = new(connection, settings, ui, diagnostics);
+        menu.Opening += (_, _) =>
+        {
+            running = WindowsApps.RunningIds(settings.Apps);
+            RenderMenu();
+            if (dialog is not null) return;
+            if (monitor.Enabled) monitor.CheckNow();
+            else _ = Refresh();
+        };
+        menu.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(shownReopenApps, reopenApps)) reopenApps = [];
+            shownReopenApps = null;
+        };
+        diagnostics.Changed += UpdateDetailsMenu;
+        monitor.SleepClosed += results => NotifyClosing(results, sleep: true);
         monitor.Refreshed += samples => _ = SetConnection(samples);
         monitor.Changed += NotifyChange;
         updateTimer.Tick += (_, _) =>
@@ -153,9 +174,32 @@ internal sealed class TrayApplication : ApplicationContext
             foreach (string line in details.Split('\n')) AddMenuItem(new ToolStripMenuItem(line) { Enabled = false });
             AddMenuItem(new ToolStripSeparator());
         }
+        detailsMenu = Item(T("Network Details", "Подробнее о сети"), () => { });
+        for (int i = 0; i < 3; i++) detailsMenu.DropDownItems.Add(new ToolStripMenuItem { Enabled = false });
+        detailsMenu.DropDownOpening += (_, _) => UpdateDetailsMenu();
+        UpdateDetailsMenu();
+        if (lastChange is { } time)
+            AddMenuItem(new ToolStripMenuItem(T($"IP changed at {time:T}", $"Смена IP · {time:T}")) { Enabled = false });
+        if (reopenApps.Length > 0)
+        {
+            var offer = reopenApps;
+            Item(T("Reopen Closed Apps…", "Открыть закрытые приложения…"), () =>
+                OpenApps(settings.Apps.Where(app => offer.Contains(app.Id)).ToArray()));
+            shownReopenApps = offer;
+        }
+        AddMenuItem(new ToolStripSeparator());
         foreach (var app in settings.Apps)
         {
-            var item = Item(app.Name, () => OpenApp(app));
+            var state = running.Contains(app.Id);
+            var label = state ? T("Running", "Запущено") : T("Not running", "Не запущено");
+            var item = new RunningAppMenuItem(state)
+            {
+                Text = app.Name.Replace("&", "&&"),
+                AccessibleName = app.Name + ", " + label,
+                ToolTipText = label
+            };
+            item.Click += (_, _) => OpenApp(app);
+            AddMenuItem(item);
             item.Image = menuImages.GetValueOrDefault(app.Id) ?? (menuImages[app.Id] = AppBitmap(app));
         }
         Item(T("Add Apps…", "Добавить приложения…"), ShowApps);
@@ -179,6 +223,36 @@ internal sealed class TrayApplication : ApplicationContext
         else RemoveUpdateBanner();
         menu.ResumeLayout();
         icon.Text = newer is null ? "Route Shield" : "Route Shield • " + T("Update available", "Доступно обновление");
+    }
+
+    private void UpdateDetailsMenu()
+    {
+        if (detailsMenu is not { IsDisposed: false } item || item.DropDownItems.Count != 3) return;
+        item.DropDownItems[0].Text = !monitor.Enabled ? T("Monitoring off", "Мониторинг выключен")
+            : diagnostics.Rechecking ? T("Rechecking after network change…", "Перепроверка после изменения сети…")
+            : diagnostics.Checking ? T("Checking connection…", "Проверяю соединение…")
+            : T("Monitoring on", "Мониторинг включён");
+        if (refreshing && !monitor.Enabled)
+            item.DropDownItems[0].Text += " · " + T("Checking connection…", "Проверяю соединение…");
+        item.DropDownItems[1].Text = diagnostics.Family(four: true);
+        item.DropDownItems[2].Text = diagnostics.Family(four: false);
+    }
+
+    private sealed class RunningAppMenuItem(bool running) : ToolStripMenuItem
+    {
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            base.OnPaint(paint);
+            using var brush = new SolidBrush(running ? Color.ForestGreen : Color.IndianRed);
+            paint.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            paint.Graphics.FillEllipse(brush, Width - 16, (Height - 8) / 2, 8, 8);
+        }
+
+        public override Size GetPreferredSize(Size constrainingSize)
+        {
+            var size = base.GetPreferredSize(constrainingSize);
+            return new Size(size.Width + 22, size.Height);
+        }
     }
 
     private void RemoveUpdateBanner()
@@ -248,14 +322,20 @@ internal sealed class TrayApplication : ApplicationContext
     {
         if (refreshing) return;
         refreshing = true;
+        diagnostics.Record("IP check started", "Начата проверка IP");
         int revision = connectionRevision;
         try
         {
             var samples = await connection.Read(shutdown.Token);
-            if (revision == connectionRevision) await SetConnection(samples);
+            if (revision == connectionRevision && !monitor.Enabled)
+            {
+                diagnostics.Sample(true, samples.IPv4);
+                diagnostics.Sample(false, samples.IPv6);
+                await SetConnection(samples);
+            }
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
-        finally { refreshing = false; }
+        finally { refreshing = false; UpdateDetailsMenu(); }
     }
 
     private async Task SetConnection(Addresses samples)
@@ -283,7 +363,7 @@ internal sealed class TrayApplication : ApplicationContext
         countryNames.TryGetValue(code, out var names) ? names[settings.Language == "ru" ? 1 : 0] : code;
 
     private string Format(Addresses samples, (string? IPv4, string? IPv6) country, bool four, bool six, bool showCountry,
-        bool changedOnly = false, bool countryFirst = false)
+        bool changedOnly = false, bool countryFirst = false, bool applyMask = true)
     {
         List<string> lines = [];
         void AddCountries()
@@ -295,27 +375,61 @@ internal sealed class TrayApplication : ApplicationContext
         }
 
         if (countryFirst) AddCountries();
-        if (four && (!changedOnly || samples.IPv4 is not null))
-            lines.Add("IPv4: " + (samples.IPv4?.ToString() ?? T("Unavailable", "Недоступен")));
-        if (six && (!changedOnly || samples.IPv6 is not null))
-            lines.Add("IPv6: " + (samples.IPv6?.ToString() ?? T("Unavailable", "Недоступен")));
+        string Display(System.Net.IPAddress? address) => address is null ? T("Unavailable", "Недоступен") :
+            settings.MaskAddresses && applyMask ? T("Address hidden", "Адрес скрыт") : address.ToString();
+        if (four && (!changedOnly || samples.IPv4 is not null)) lines.Add("IPv4: " + Display(samples.IPv4));
+        if (six && (!changedOnly || samples.IPv6 is not null)) lines.Add("IPv6: " + Display(samples.IPv6));
         if (!countryFirst) AddCountries();
         return string.Join('\n', lines);
     }
 
-    private async Task NotifyChange(Addresses samples, Task<string[]> closing)
+    private async Task NotifyChange(Addresses samples, DateTimeOffset time, Task<AppClosingResult[]> closing)
     {
+        if (lastChange is null || lastChange <= time)
+        {
+            lastChange = time;
+            reopenApps = [];
+        }
+        var remember = RememberClosed(closing, time);
         try
         {
-            if (!settings.Notify || shutdown.IsCancellationRequested) return;
-            string body = await NotificationBody(samples, changedOnly: true);
-            if (!settings.Notify || shutdown.IsCancellationRequested) return;
-            Notify(T("Public IP changed", "Внешний IP изменился"), body);
-            string[] apps = await closing;
-            if (apps.Length > 0 && settings.Notify && !shutdown.IsCancellationRequested)
-                Notify(T("Apps were closed", "Приложения закрыты"), string.Join(", ", apps));
+            if (settings.Notify && !shutdown.IsCancellationRequested)
+            {
+                string body = await NotificationBody(samples, changedOnly: true);
+                if (settings.Notify && !shutdown.IsCancellationRequested)
+                    Notify(T("Public IP changed", "Внешний IP изменился"), body);
+            }
+            NotifyClosing(await remember, sleep: false);
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+    }
+
+    private async Task<AppClosingResult[]> RememberClosed(Task<AppClosingResult[]> closing, DateTimeOffset time)
+    {
+        var results = await closing;
+        if (lastChange == time && !shutdown.IsCancellationRequested)
+            reopenApps = results.Where(result => result.Outcome == ClosingOutcome.Closed)
+                .Select(result => result.App.Id).ToArray();
+        return results;
+    }
+
+    private void NotifyClosing(AppClosingResult[] results, bool sleep)
+    {
+        if (!settings.Notify || shutdown.IsCancellationRequested || results.Length == 0) return;
+        List<string> lines = [];
+        Add(ClosingOutcome.Closed, T("Closed: ", "Закрыты: "));
+        Add(ClosingOutcome.Unconfirmed, T("Closing not confirmed: ", "Закрытие не подтверждено: "));
+        Add(ClosingOutcome.RequestFailed, T("Could not request closing: ", "Не удалось отправить запрос: "));
+        Notify(sleep ? T("Closing apps on sleep", "Закрытие приложений при уходе в сон") :
+            T("App closing results", "Результат закрытия приложений"), string.Join(Environment.NewLine, lines),
+            () => MessageBox.Show(string.Join(Environment.NewLine, lines), T("App closing results", "Результат закрытия приложений")));
+
+        void Add(ClosingOutcome outcome, string label)
+        {
+            var names = results.Where(result => result.Outcome == outcome).Select(result => result.App.Name);
+            string list = string.Join(", ", names);
+            if (list.Length > 0) lines.Add(label + list);
+        }
     }
 
     private async Task<string> NotificationBody(Addresses samples, bool changedOnly, NotificationDetails? selection = null)
@@ -324,7 +438,7 @@ internal sealed class TrayApplication : ApplicationContext
         bool country = details != NotificationDetails.Address;
         bool ip = details != NotificationDetails.Country;
         var resolved = country ? await connection.Countries(samples, shutdown.Token) : default;
-        return Format(samples, resolved, ip, ip, country, changedOnly);
+        return Format(samples, resolved, ip, ip, country, changedOnly, applyMask: false);
     }
 
     private async Task TestNotification(NotificationDetails details)
@@ -420,7 +534,7 @@ internal sealed class TrayApplication : ApplicationContext
 
     private void ShowSettings(bool focusUpdate)
     {
-        using var window = new SettingsWindow(settings, artwork, TestNotification, UpdateAction, OpenUrl, Error);
+        using var window = new SettingsWindow(settings, artwork, TestNotification, UpdateAction, OpenUrl, Error, diagnostics);
         window.ShowUpdate(newer);
         if (focusUpdate) window.Shown += (_, _) => window.ShowUpdate(newer, focus: true);
         if (Show(window) != DialogResult.OK) return;
@@ -435,8 +549,11 @@ internal sealed class TrayApplication : ApplicationContext
         catch (Exception error) when (IsFileError(error)) { Error(error.Message); return; }
         (settings.Language, settings.ShowIPv4, settings.ShowIPv6, settings.ShowCountry,
             settings.Notify, settings.Details, settings.ForceClose, settings.CloseOnSleep, settings.ClosingMode, settings.SleepClosingMode) = window.Choice;
+        var previousRules = (settings.IPClosingRules, settings.SleepClosingRules, settings.MaskAddresses);
+        (settings.IPClosingRules, settings.SleepClosingRules, settings.MaskAddresses) = window.ExtraChoice;
         if (!Save())
         {
+            (settings.IPClosingRules, settings.SleepClosingRules, settings.MaskAddresses) = previousRules;
             (settings.Language, settings.ShowIPv4, settings.ShowIPv6, settings.ShowCountry,
                 settings.Notify, settings.Details, settings.ForceClose, settings.CloseOnSleep, settings.ClosingMode, settings.SleepClosingMode) = previous;
             if (startup != window.Startup)
@@ -480,13 +597,21 @@ internal sealed class TrayApplication : ApplicationContext
         catch (Exception error) when (IsFileError(error)) { Error(error.Message); }
     }
 
-    private void OpenApp(TrackedApp app)
+    private void OpenApp(TrackedApp app) => OpenApps([app]);
+
+    private void OpenApps(TrackedApp[] apps)
     {
-        using var window = new LaunchWindow(settings, artwork, app, connection,
+        if (apps.Length == 0) return;
+        using var window = new LaunchWindow(settings, artwork, apps, connection,
             (sample, countries) => Format(sample, countries, settings.ShowIPv4, settings.ShowIPv6, settings.ShowCountry, countryFirst: true));
         if (Show(window) != DialogResult.OK) return;
-        try { WindowsApps.Launch(app); }
-        catch (Exception error) when (IsFileError(error)) { Error(error.Message); }
+        List<string> failures = [];
+        foreach (var app in apps)
+        {
+            try { WindowsApps.Launch(app); }
+            catch (Exception error) when (IsFileError(error)) { failures.Add(app.Name + " · " + error.Message); }
+        }
+        if (failures.Count > 0) Error(string.Join(Environment.NewLine, failures));
     }
 
     private DialogResult Show(Form form)

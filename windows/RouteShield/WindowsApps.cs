@@ -6,6 +6,10 @@ using Microsoft.Win32.SafeHandles;
 
 namespace RouteShield;
 
+internal enum ClosingOutcome { Closed, Unconfirmed, RequestFailed }
+
+internal sealed record AppClosingResult(TrackedApp App, ClosingOutcome Outcome);
+
 internal static class WindowsApps
 {
     private static readonly int Session = Process.GetCurrentProcess().SessionId;
@@ -167,23 +171,53 @@ internal static class WindowsApps
         return running.Count > 0;
     }
 
-    internal static Task<string[]> Close(IReadOnlyList<TrackedApp> apps, CloseMode mode, bool confirm = true)
+    internal static HashSet<Guid> RunningIds(IReadOnlyList<TrackedApp> apps)
     {
-        bool safe = mode == CloseMode.Safe;
-        uint access = (safe ? 0 : Terminate) | (confirm ? Synchronize : 0);
-        var terminated = new List<Task<string?>>();
-        foreach (var (app, handle, pid) in Running(apps, access))
+        var processes = Running(apps, 0);
+        foreach (var item in processes) item.Handle.Dispose();
+        return processes.Select(item => item.App.Id).ToHashSet();
+    }
+
+    internal static async Task<AppClosingResult[]> Close(IReadOnlyList<TrackedApp> apps,
+        IReadOnlyDictionary<Guid, CloseMode> rules, Action<int>? requestedCount = null)
+    {
+        var attempts = new List<Task<AppClosingResult>>();
+        int requested = 0;
+        var targets = apps.Where(app => rules.ContainsKey(app.Id)).ToArray();
+        foreach (var (app, handle, pid) in Running(targets, Synchronize))
         {
-            bool requested = safe ? RequestClose(pid) : TerminateProcess(handle, 1);
-            if (requested && confirm)
-                terminated.Add(Task.Run(() =>
-                {
-                    using (handle)
-                        return WaitForSingleObject(handle, safe ? 60000u : 5000u) == 0 ? app.Name : null;
-                }));
-            else handle.Dispose();
+            bool safe = rules[app.Id] == CloseMode.Safe;
+            bool accepted;
+            if (safe)
+            {
+                accepted = RequestClose(pid);
+            }
+            else
+            {
+                // Reopen with termination access only for targets that need it.
+                using var terminating = OpenProcess(Terminate | Query, false, pid);
+                accepted = !terminating.IsInvalid && GetProcessId(handle) == GetProcessId(terminating) &&
+                    WaitForSingleObject(handle, 0) == 258 && TerminateProcess(terminating, 1);
+            }
+            if (!accepted)
+            {
+                bool stillRunning = WaitForSingleObject(handle, 0) != 0;
+                handle.Dispose();
+                if (stillRunning) attempts.Add(Task.FromResult(new AppClosingResult(app, ClosingOutcome.RequestFailed)));
+                continue;
+            }
+
+            requested++;
+            attempts.Add(Task.Run(() =>
+            {
+                using (handle)
+                    return new AppClosingResult(app, WaitForSingleObject(handle, safe ? 60000u : 5000u) == 0
+                        ? ClosingOutcome.Closed : ClosingOutcome.Unconfirmed);
+            }));
         }
-        return Confirm(terminated);
+        if (attempts.Count > 0) requestedCount?.Invoke(requested);
+        return (await Task.WhenAll(attempts).ConfigureAwait(false)).GroupBy(result => result.App.Id)
+            .Select(group => group.MaxBy(result => result.Outcome)!).ToArray();
     }
 
     private static bool RequestClose(int pid)
@@ -199,9 +233,6 @@ internal static class WindowsApps
         }
     }
 
-    private static async Task<string[]> Confirm(List<Task<string?>> tasks) =>
-        (await Task.WhenAll(tasks)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-
     private const uint Query = 0x1000;
     private const uint Terminate = 0x0001;
     private const uint Synchronize = 0x00100000;
@@ -212,6 +243,8 @@ internal static class WindowsApps
     private static extern bool QueryFullProcessImageName(SafeProcessHandle process, int flags, StringBuilder name, ref int size);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(SafeProcessHandle process, uint code);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetProcessId(SafeProcessHandle handle);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

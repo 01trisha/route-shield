@@ -13,6 +13,9 @@ internal sealed class Monitor : IDisposable
     private readonly Preferences preferences;
     private readonly SynchronizationContext ui;
     private readonly AddressBaseline baseline = new();
+    private readonly Diagnostics diagnostics;
+    internal bool Enabled => periodic.Enabled;
+    internal void CheckNow() => _ = Check(networkEvent: false);
     private readonly Timer periodic = new() { Interval = 15000 };
     private readonly Timer debounce = new() { Interval = 200 };
     private readonly Timer retry = new() { Interval = 750 };
@@ -24,13 +27,15 @@ internal sealed class Monitor : IDisposable
     private bool disposed, checkingProcesses;
 
     internal event Action<Addresses>? Refreshed;
-    internal event Func<Addresses, Task<string[]>, Task>? Changed;
+    internal event Func<Addresses, DateTimeOffset, Task<AppClosingResult[]>, Task>? Changed;
+    internal event Action<AppClosingResult[]>? SleepClosed;
 
-    internal Monitor(Connection connection, Preferences preferences, SynchronizationContext ui)
+    internal Monitor(Connection connection, Preferences preferences, SynchronizationContext ui, Diagnostics? diagnostics = null)
     {
         this.connection = connection;
         this.preferences = preferences;
         this.ui = ui;
+        this.diagnostics = diagnostics ?? new Diagnostics(preferences);
         periodic.Tick += Periodic;
         debounce.Tick += (_, _) => { debounce.Stop(); _ = Check(networkEvent: true); };
         retry.Tick += (_, _) => { retry.Stop(); _ = Check(networkEvent: false); };
@@ -53,6 +58,7 @@ internal sealed class Monitor : IDisposable
             retry.Stop();
             active?.Cancel();
             baseline.Reset();
+            diagnostics.Checking = diagnostics.Rechecking = false;
         }
         else if (!wasEnabled || refresh) _ = Check(networkEvent: false);
     }
@@ -67,7 +73,9 @@ internal sealed class Monitor : IDisposable
             return;
         }
         if (elapsed < 15000 || !preferences.ForceClose || preferences.Apps.Count == 0) return;
-        var apps = preferences.Apps.ToArray();
+        var rules = preferences.ActiveClosingRules(ipChange: true);
+        var apps = preferences.Apps.Where(app => rules.ContainsKey(app.Id)).ToArray();
+        if (apps.Length == 0) return;
         checkingProcesses = true;
         try
         {
@@ -89,12 +97,52 @@ internal sealed class Monitor : IDisposable
     internal void CloseForSleep()
     {
         if (disposed || !preferences.WelcomeCompleted || !preferences.CloseOnSleep) return;
-        _ = WindowsApps.Close(preferences.Apps, preferences.SleepClosingMode, confirm: false);
+        var apps = preferences.Apps.ToArray();
+        var rules = preferences.ActiveClosingRules(ipChange: false);
+        if (rules.Count == 0) return;
+        diagnostics.Record("Computer going to sleep", "Уход в сон");
+        _ = CloseForSleepAsync(apps, rules);
+    }
+
+    private async Task CloseForSleepAsync(TrackedApp[] apps, Dictionary<Guid, CloseMode> rules)
+    {
+        // Send requests before returning to Windows' suspend handler. Wait for confirmation asynchronously.
+        var results = await WindowsApps.Close(apps, rules, LogRequests);
+        if (!disposed)
+        {
+            LogResults(results);
+            SleepClosed?.Invoke(results);
+        }
+    }
+
+    private void LogRequests(int count) =>
+        diagnostics.Record($"Closing requests: {count}", $"Запросов на закрытие: {count}");
+
+    private void LogResults(AppClosingResult[] results)
+    {
+        if (results.Length == 0) return;
+        int confirmed = results.Count(result => result.Outcome == ClosingOutcome.Closed);
+        int remaining = results.Length - confirmed;
+        diagnostics.Record($"Closing: {confirmed} confirmed, {remaining} unconfirmed",
+            $"Закрытие: завершено {confirmed}, не подтверждено {remaining}");
+    }
+
+    private async Task<AppClosingResult[]> CloseAfterIPChange()
+    {
+        var apps = preferences.Apps.ToArray();
+        var rules = preferences.ActiveClosingRules(ipChange: true);
+        if (rules.Count == 0) return [];
+        var results = await Task.Run(() => WindowsApps.Close(apps, rules, count =>
+            ui.Post(_ => { if (!disposed) LogRequests(count); }, null)));
+        if (!disposed) LogResults(results);
+        return results;
     }
 
     private void PostChange() => ui.Post(_ =>
     {
         if (disposed || !periodic.Enabled || debounce.Enabled) return;
+        diagnostics.Rechecking = true;
+        diagnostics.Record("Network change or wake", "Изменение сети или выход из сна");
         active?.Cancel();
         active = null;
         retry.Stop();
@@ -109,22 +157,26 @@ internal sealed class Monitor : IDisposable
         using var source = new CancellationTokenSource();
         active = source;
         lastProbe = Environment.TickCount64;
-        Task<string[]>? close = null;
+        diagnostics.Checking = true;
+        diagnostics.Record("IP check started", "Начата проверка IP");
+        Task<AppClosingResult[]>? close = null;
         IPAddress? changed4 = null, changed6 = null;
+        DateTimeOffset changedAt = default;
         try
         {
             async Task<IPAddress?> Sample(AddressFamily family)
             {
                 var address = await connection.Probe(family, source.Token);
                 source.Token.ThrowIfCancellationRequested();
+                diagnostics.Sample(family == AddressFamily.InterNetwork, address);
                 if (!baseline.Changed(address)) return address;
                 if (family == AddressFamily.InterNetwork) changed4 = address;
                 else changed6 = address;
                 if (close is null)
                 {
-                    var apps = preferences.ForceClose ? preferences.Apps.ToArray() : [];
-                    var mode = preferences.ClosingMode;
-                    close = apps.Length > 0 ? Task.Run(() => WindowsApps.Close(apps, mode)) : Task.FromResult(Array.Empty<string>());
+                    changedAt = DateTimeOffset.Now;
+                    diagnostics.Record("IP change confirmed", "Подтверждена смена IP");
+                    close = CloseAfterIPChange();
                 }
                 return address;
             }
@@ -139,11 +191,16 @@ internal sealed class Monitor : IDisposable
         catch (OperationCanceledException) when (source.IsCancellationRequested) { }
         finally
         {
-            if (ReferenceEquals(active, source)) active = null;
+            if (ReferenceEquals(active, source))
+            {
+                active = null;
+                diagnostics.Checking = diagnostics.Rechecking = false;
+                diagnostics.Refresh();
+            }
         }
 
         if (!disposed && close is not null && Changed is not null)
-            await Changed(new(changed4, changed6), close);
+            await Changed(new(changed4, changed6), changedAt, close);
     }
 
     public void Dispose()

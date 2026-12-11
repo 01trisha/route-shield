@@ -21,6 +21,28 @@ static NSString *const ForceCloseOnIPChangeKey = @"ForceCloseOnIPChange";
 static NSString *const CloseOnSleepKey = @"CloseOnSleep";
 static NSString *const SafeSleepCloseKey = @"SafeSleepClose";
 static NSString *const SafeCloseKey = @"SafeClose";
+static NSString *const MaskAddressesKey = @"MaskAddresses";
+typedef NS_ENUM(NSInteger, AppCloseMode) {
+    AppCloseEmergency, AppCloseSafe, AppCloseIndividual
+};
+
+static NSString *IndividualRulesKey(BOOL ipChange) {
+    return ipChange ? @"IPClosingRules" : @"SleepClosingRules";
+}
+
+static NSString *IndividualModeKey(BOOL ipChange) {
+    return ipChange ? @"IPIndividualClosing" : @"SleepIndividualClosing";
+}
+
+static AppCloseMode ClosingModeForEvent(BOOL ipChange) {
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    if ([settings boolForKey:IndividualModeKey(ipChange)]) return AppCloseIndividual;
+    return [settings boolForKey:ipChange ? SafeCloseKey : SafeSleepCloseKey] ? AppCloseSafe : AppCloseEmergency;
+}
+
+static NSDictionary<NSString *, NSNumber *> *ClosingRules(BOOL ipChange) {
+    return [NSUserDefaults.standardUserDefaults dictionaryForKey:IndividualRulesKey(ipChange)] ?: @{};
+}
 static NSString *const LanguageKey = @"InterfaceLanguage";
 static NSString *const WelcomeCompletedKey = @"WelcomeCompleted";
 static NSString *const ShowIPv4Key = @"ShowIPv4";
@@ -439,6 +461,30 @@ static NSColor *AppWindowBackground() {
 }
 @end
 
+@interface SettingsDocument : WindowSurface
+@end
+@implementation SettingsDocument
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface SettingsCard : NSStackView
+@end
+@implementation SettingsCard
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSString *appearance = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+        NSAppearanceNameAccessibilityHighContrastAqua, NSAppearanceNameAccessibilityHighContrastDarkAqua,
+        NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    NSColor *color = NSColor.controlBackgroundColor;
+    if ([appearance isEqualToString:NSAppearanceNameDarkAqua])
+        color = [NSColor colorWithSRGBRed:0.12 green:0.12 blue:0.13 alpha:1];
+    if ([appearance isEqualToString:NSAppearanceNameAqua])
+        color = [NSColor colorWithSRGBRed:0.92 green:0.93 blue:0.95 alpha:1];
+    [color setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:10 yRadius:10] fill];
+}
+@end
+
 static void ShowMessage(NSString *title, NSString *detail) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = title;
@@ -448,6 +494,72 @@ static void ShowMessage(NSString *title, NSString *detail) {
     alert.window.backgroundColor = AppWindowBackground();
     [alert runModal];
 }
+
+// This journal never receives addresses, application names or paths.
+@interface EventJournal : NSObject
+@property (strong) NSMutableArray<NSString *> *entries;
+@property (copy) void (^changed)(void);
+- (void)add:(NSString *)event;
+- (NSString *)text;
+@end
+
+@implementation EventJournal
+- (void)add:(NSString *)event {
+    if (!self.entries) self.entries = [NSMutableArray array];
+    if (self.entries.count == 150) [self.entries removeObjectAtIndex:0];
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.dateFormat = @"HH:mm:ss.SSS";
+    });
+    NSString *time = [formatter stringFromDate:NSDate.date];
+    [self.entries addObject:[NSString stringWithFormat:@"%@  %@", time, event]];
+    if (self.changed) self.changed();
+}
+- (NSString *)text {
+    return [self.entries componentsJoinedByString:@"\n"] ?: @"";
+}
+@end
+
+static BOOL IsIPAddress(NSString *sample, int family);
+
+@interface NetworkDetails : NSObject
+@property (strong) NSDate *last4;
+@property (strong) NSDate *last6;
+@property BOOL failed4;
+@property BOOL failed6;
+@property BOOL checking;
+@property BOOL rechecking;
+- (void)record:(NSString *)sample family:(int)family;
+- (NSString *)lineForFamily:(int)family;
+@end
+
+@implementation NetworkDetails
+- (void)record:(NSString *)sample family:(int)family {
+    BOOL valid = IsIPAddress(sample, family);
+    if (family == AF_INET) {
+        self.failed4 = !valid;
+        if (valid) self.last4 = NSDate.date;
+    } else {
+        self.failed6 = !valid;
+        if (valid) self.last6 = NSDate.date;
+    }
+}
+- (NSString *)lineForFamily:(int)family {
+    NSDate *last = family == AF_INET ? self.last4 : self.last6;
+    BOOL failed = family == AF_INET ? self.failed4 : self.failed6;
+    NSString *state = L(@"Ещё не проверен");
+    if (last) {
+        NSString *time = [NSDateFormatter localizedStringFromDate:last dateStyle:NSDateFormatterNoStyle
+            timeStyle:NSDateFormatterMediumStyle];
+        state = [NSString stringWithFormat:failed || -last.timeIntervalSinceNow > 150 ?
+            L(@"Данные устарели · проверен в %@") : L(@"Проверен в %@"), time];
+    }
+    if (failed) state = last ? [NSString stringWithFormat:L(@"Недоступен · %@"), state] : L(@"Недоступен");
+    return [NSString stringWithFormat:@"%@ · %@", family == AF_INET ? @"IPv4" : @"IPv6", state];
+}
+@end
 
 static void RequestIPNotificationAuthorization(void (^completion)(BOOL, NSError *)) {
     [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert
@@ -609,6 +721,11 @@ static void DeliverNetworkResult(dispatch_block_t result) {
     CFRunLoopWakeUp(mainLoop);
 }
 
+static NSString *DisplayedAddress(NSString *sample, int family) {
+    return [InterfacePreferences() boolForKey:MaskAddressesKey] && IsIPAddress(sample, family) ?
+        L(@"Адрес скрыт") : sample;
+}
+
 static void RunNetworkChecks(NSString *(^lookup)(int), void (^complete)(NSString *, NSString *)) {
     dispatch_group_t checks = dispatch_group_create();
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
@@ -762,7 +879,33 @@ static NSView *StackContent(NSArray<NSView *> *controls, CGFloat padding) {
 static NSTabViewItem *SettingsTab(NSString *identifier, NSString *title, NSArray<NSView *> *controls) {
     NSTabViewItem *tab = [[NSTabViewItem alloc] initWithIdentifier:identifier];
     tab.label = title;
-    tab.view = StackContent(controls, 20);
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.drawsBackground = NO;
+    SettingsDocument *document = [[SettingsDocument alloc] initWithFrame:NSZeroRect];
+    document.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.documentView = document;
+    NSStackView *stack = [NSStackView stackViewWithViews:controls];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [document addSubview:stack];
+    for (NSView *control in controls) {
+        if ([control isKindOfClass:SettingsCard.class] || [control isKindOfClass:NSScrollView.class])
+            [control.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [document.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor],
+        [document.leadingAnchor constraintEqualToAnchor:scroll.contentView.leadingAnchor],
+        [document.topAnchor constraintEqualToAnchor:scroll.contentView.topAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:document.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:document.trailingAnchor constant:-20],
+        [stack.topAnchor constraintEqualToAnchor:document.topAnchor constant:16],
+        [stack.bottomAnchor constraintEqualToAnchor:document.bottomAnchor constant:-16]
+    ]];
+    tab.view = scroll;
     return tab;
 }
 
@@ -783,10 +926,87 @@ static NSPopUpButton *CloseModePicker(BOOL safe, id target, SEL action, NSString
     return mode;
 }
 
+static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *controls) {
+    NSTextField *label = [NSTextField labelWithString:title];
+    label.font = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightSemibold];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.toolTip = title;
+    [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSMutableArray<NSView *> *views = [NSMutableArray array];
+    if (icon) {
+        NSImageView *image = [NSImageView imageViewWithImage:icon];
+        image.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [image.widthAnchor constraintEqualToConstant:18].active = YES;
+        [image.heightAnchor constraintEqualToConstant:18].active = YES;
+        [views addObject:image];
+    }
+    [views addObject:label];
+    if (controls.count) {
+        NSView *spacer = [[NSView alloc] initWithFrame:NSZeroRect];
+        [spacer.widthAnchor constraintGreaterThanOrEqualToConstant:0].active = YES;
+        [views addObject:spacer];
+    }
+    for (NSView *control in controls) {
+        [control setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [views addObject:control];
+    }
+    NSStackView *row = [NSStackView stackViewWithViews:views];
+    row.edgeInsets = NSEdgeInsetsMake(9, 12, 9, 12);
+    row.spacing = 10;
+    if (controls.count) {
+        NSView *last = controls.lastObject;
+        [last.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-12].active = YES;
+    }
+    return row;
+}
+
+static NSView *SettingsGroup(NSArray<NSView *> *rows) {
+    SettingsCard *card = [[SettingsCard alloc] initWithFrame:NSZeroRect];
+    card.orientation = NSUserInterfaceLayoutOrientationVertical;
+    card.alignment = NSLayoutAttributeLeading;
+    card.spacing = 0;
+    for (NSView *row in rows) {
+        if (card.arrangedSubviews.count) {
+            NSBox *line = [[NSBox alloc] initWithFrame:NSZeroRect];
+            line.boxType = NSBoxSeparator;
+            [card addArrangedSubview:line];
+            [line.widthAnchor constraintEqualToAnchor:card.widthAnchor constant:-12].active = YES;
+        }
+        [card addArrangedSubview:row];
+        [row.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
+    }
+    return card;
+}
+
+static NSSwitch *SettingsSwitch(NSString *title, BOOL on, id target, SEL action) {
+    NSSwitch *toggle = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+    toggle.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    toggle.target = target;
+    toggle.action = action;
+    [toggle setAccessibilityLabel:title];
+    return toggle;
+}
+
+@interface ClosingRuleSwitch : NSSwitch
+@property (copy) NSString *appID;
+@property BOOL ipChange;
+@end
+@implementation ClosingRuleSwitch
+@end
+
+@interface ClosingRulePicker : NSPopUpButton
+@property (copy) NSString *appID;
+@property BOOL ipChange;
+@end
+@implementation ClosingRulePicker
+@end
+
 typedef void (^IPChangeCompletion)(NSString *, NSString *);
 
 @interface IPMonitor : NSObject
-- (instancetype)initWithHandler:(IPChangeCompletion (^)(void))handler;
+- (instancetype)initWithHandler:(IPChangeCompletion (^)(void))handler
+    details:(NetworkDetails *)details journal:(EventJournal *)journal;
+@property (copy) void (^statusChanged)(void);
 - (void)checkWithResult:(void (^)(NSString *, NSString *))result;
 - (void)stop;
 - (void)networkChanged;
@@ -815,12 +1035,17 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     NSUInteger _networkRevision;
     NSTimeInterval _lastProbeStart;
     BOOL _checking;
+    NetworkDetails *_details;
+    EventJournal *_journal;
 }
 
-- (instancetype)initWithHandler:(IPChangeCompletion (^)(void))handler {
+- (instancetype)initWithHandler:(IPChangeCompletion (^)(void))handler
+    details:(NetworkDetails *)details journal:(EventJournal *)journal {
     self = [super init];
     if (!self) return nil;
     _handler = [handler copy];
+    _details = details;
+    _journal = journal;
 
     SCDynamicStoreContext context = {};
     context.info = (__bridge void *)self;
@@ -853,8 +1078,17 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         if (!monitor || monitor->_checking || monitor->_debounce.valid) return;
         NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - monitor->_lastProbeStart;
         NSString *problem = nil;
-        if (elapsed >= IdleIPCheckInterval ||
-            ([NSUserDefaults.standardUserDefaults boolForKey:ForceCloseOnIPChangeKey] && RunningTrackedApps(&problem).count)) {
+        BOOL shouldCheck = elapsed >= IdleIPCheckInterval;
+        if (!shouldCheck && [NSUserDefaults.standardUserDefaults boolForKey:ForceCloseOnIPChangeKey]) {
+            NSDictionary *rules = ClosingModeForEvent(YES) == AppCloseIndividual ? ClosingRules(YES) : nil;
+            for (NSRunningApplication *app in RunningTrackedApps(&problem)) {
+                if (!rules || [rules[app.bundleIdentifier] integerValue] > 0) {
+                    shouldCheck = YES;
+                    break;
+                }
+            }
+        }
+        if (shouldCheck) {
             [monitor checkAfterNetworkChange:NO];
         }
     }];
@@ -865,6 +1099,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 }
 
 - (void)stop {
+    _details.checking = _details.rechecking = NO;
     _handler = nil;
     _showResult = nil;
     [self cancelProbes];
@@ -901,6 +1136,9 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 
 - (void)networkChanged {
     if (!_handler || _debounce.valid) return;
+    [_journal add:L(@"Изменение сети или выход из сна")];
+    _details.rechecking = YES;
+    if (self.statusChanged) self.statusChanged();
     [self cancelProbes];
     [_retry invalidate];
     NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _lastProbeStart;
@@ -925,6 +1163,9 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     if (!_handler || _debounce.valid || _checking) return;
     [_retry invalidate];
     _checking = YES;
+    _details.checking = YES;
+    [_journal add:L(@"Начата проверка IP")];
+    if (self.statusChanged) self.statusChanged();
     _lastProbeStart = NSProcessInfo.processInfo.systemUptime;
     NSUInteger revision = _networkRevision;
     __weak IPMonitor *weakSelf = self;
@@ -938,6 +1179,10 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         IPMonitor *monitor = weakSelf;
         BOOL current = monitor && monitor->_handler && revision == monitor->_networkRevision;
         if (current) {
+            [monitor->_details record:sample family:family];
+            [monitor->_journal add:[NSString stringWithFormat:@"%@ · %@", family == AF_INET ? @"IPv4" : @"IPv6",
+                IsIPAddress(sample, family) ? L(@"адрес получен") : L(@"запрос не удался")]];
+            if (monitor.statusChanged) monitor.statusChanged();
             if (family == AF_INET) {
                 ipv4 = sample;
                 if (UpdateKnownAddress(sample, family, &monitor->_lastIPv4)) changed4 = sample;
@@ -952,6 +1197,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         if (finishChange) finishChange(changed4, changed6);
         if (!current) return;
         monitor->_checking = NO;
+        monitor->_details.checking = monitor->_details.rechecking = NO;
+        if (monitor.statusChanged) monitor.statusChanged();
         monitor->_ipv4Probe = nil;
         monitor->_ipv6Probe = nil;
         void (^showResult)(NSString *, NSString *) = monitor->_showResult;
@@ -1026,7 +1273,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 @end
 
 @interface GuardApp : NSObject <NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, NSDraggingDestination,
-    NSCollectionViewDataSource, UNUserNotificationCenterDelegate>
+    NSCollectionViewDataSource, UNUserNotificationCenterDelegate, NSTabViewDelegate>
 @property (copy) NSString *shortcutTarget;
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSPanel *addPanel;
@@ -1053,7 +1300,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 @property NSUInteger promptCheckRevision;
 @property (strong) NSButton *refreshButton;
 @property (strong) NSButton *openButton;
-@property (copy) NSString *pendingTarget;
+@property (copy) NSArray<NSString *> *pendingTargets;
 @property BOOL opening;
 @property BOOL requestingNotifications;
 @property BOOL testingNotification;
@@ -1065,6 +1312,15 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 @property (strong) NSTimer *updateNoticeTimer;
 @property (strong) IPMonitor *ipMonitor;
 @property (copy) NSString *lastIPEvent;
+@property (strong) NetworkDetails *networkDetails;
+@property (strong) EventJournal *journal;
+@property (weak) NSTextView *journalView;
+@property (weak) NSMenu *detailsMenu;
+@property (copy) NSArray<NSString *> *reopenApps;
+@property (weak) NSMenuItem *reopenItem;
+@property NSUInteger closeEvent;
+@property BOOL checkingMenu;
+@property (copy) void (^displayMenuResult)(NSString *, NSString *);
 @property (strong) NSMutableSet<NSNumber *> *closingPIDs;
 @end
 
@@ -1134,11 +1390,21 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 }
 
 - (void)startMenuBar {
+    self.networkDetails = [NetworkDetails new];
+    self.journal = [EventJournal new];
+    __weak GuardApp *owner = self;
+    self.journal.changed = ^{
+        NSTextView *view = owner.journalView;
+        if (!view.window.visible || ![owner.settingsTabs.selectedTabViewItem.identifier isEqual:@"diagnostics"]) return;
+        view.string = [owner.journal text];
+        [view scrollRangeToVisible:NSMakeRange(view.string.length, 0)];
+    };
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     self.statusItem.button.image = [NSImage imageWithSystemSymbolName:@"shield" accessibilityDescription:GuardName];
     self.statusItem.menu = [[NSMenu alloc] initWithTitle:GuardName];
     self.statusItem.menu.delegate = self;
     self.statusItem.menu.autoenablesItems = NO;
+    self.statusItem.menu.showsStateColumn = YES;
     __weak GuardApp *weakSelf = self;
     self.sleepObserver = [NSWorkspace.sharedWorkspace.notificationCenter
         addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue
@@ -1157,6 +1423,29 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     item.target = self;
     item.enabled = action != nullptr;
     return item;
+}
+
+- (void)updateNetworkDetails {
+    NetworkDetails *details = self.networkDetails;
+    NSString *status = !self.ipMonitor ? L(@"Мониторинг выключен") :
+        details.rechecking ? L(@"Перепроверка после изменения сети…") :
+        details.checking ? L(@"Проверяю соединение…") : L(@"Мониторинг включён");
+    if (self.checkingMenu && !details.rechecking) status = [status stringByAppendingFormat:@" · %@", L(@"Проверяю соединение…")];
+    if (self.detailsMenu.numberOfItems != 3) return;
+    [self.detailsMenu itemAtIndex:0].title = status;
+    [self.detailsMenu itemAtIndex:1].title = [details lineForFamily:AF_INET];
+    [self.detailsMenu itemAtIndex:2].title = [details lineForFamily:AF_INET6];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    if (menu != self.statusItem.menu) return;
+    if (self.reopenItem.representedObject == self.reopenApps) self.reopenApps = nil;
+    self.reopenItem = nil;
+    self.displayMenuResult = nil;
+}
+
+- (void)reopenClosedApps:(NSMenuItem *)item {
+    [self askToOpenTargets:item.representedObject];
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
@@ -1178,15 +1467,30 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         country4Item.indentationLevel = 1;
         country6Item.indentationLevel = 1;
     }
+    NSMenuItem *detailsItem = [self addItem:L(@"Подробнее о сети") action:nullptr toMenu:menu];
+    NSMenu *details = [[NSMenu alloc] initWithTitle:detailsItem.title];
+    details.autoenablesItems = NO;
+    for (int i = 0; i < 3; i++) [self addItem:@" " action:nullptr toMenu:details];
+    detailsItem.submenu = details;
+    detailsItem.enabled = YES;
+    self.detailsMenu = details;
+    [self updateNetworkDetails];
+
     NSMenuItem *monitorItem = nil;
     if (self.ipMonitor) {
         monitorItem = [self addItem:self.lastIPEvent ?: L(@"Мониторинг включён · смена IP ещё не обнаружена")
             action:nullptr toMenu:menu];
     }
+    if (self.reopenApps.count) {
+        NSMenuItem *reopen = [self addItem:L(@"Открыть закрытые приложения…")
+            action:@selector(reopenClosedApps:) toMenu:menu];
+        reopen.representedObject = self.reopenApps;
+        self.reopenItem = reopen;
+    }
     __weak GuardApp *weakSelf = self;
     void (^display)(NSString *, NSString *) = ^(NSString *ipv4, NSString *ipv6) {
-        ipv4Item.title = [@"IPv4   " stringByAppendingString:ipv4];
-        ipv6Item.title = [@"IPv6   " stringByAppendingString:ipv6];
+        ipv4Item.title = [@"IPv4   " stringByAppendingString:DisplayedAddress(ipv4, AF_INET)];
+        ipv6Item.title = [@"IPv6   " stringByAppendingString:DisplayedAddress(ipv6, AF_INET6)];
         monitorItem.title = weakSelf.lastIPEvent ?: L(@"Мониторинг включён · смена IP ещё не обнаружена");
         if (country4Item.menu) {
             CheckCountries(ipv4, ipv6, ^(NSString *code4, NSString *code6) {
@@ -1197,21 +1501,55 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     };
     if (self.ipMonitor) {
         [self.ipMonitor checkWithResult:display];
-    } else if (showConnection) {
-        CheckIPs(display);
+    } else {
+        self.displayMenuResult = display;
+        if (!self.checkingMenu) {
+            self.checkingMenu = YES;
+            [self.journal add:L(@"Начата проверка IP")];
+            [self updateNetworkDetails];
+            CheckIPs(^(NSString *ipv4, NSString *ipv6) {
+                GuardApp *owner = weakSelf;
+                if (!owner) return;
+                owner.checkingMenu = NO;
+                if (!owner.ipMonitor) {
+                    [owner.networkDetails record:ipv4 family:AF_INET];
+                    [owner.networkDetails record:ipv6 family:AF_INET6];
+                    for (NSNumber *family in @[@(AF_INET), @(AF_INET6)]) {
+                        BOOL four = family.intValue == AF_INET;
+                        [owner.journal add:[NSString stringWithFormat:@"%@ · %@", four ? @"IPv4" : @"IPv6",
+                            IsIPAddress(four ? ipv4 : ipv6, family.intValue) ?
+                            L(@"адрес получен") : L(@"запрос не удался")]];
+                    }
+                }
+                [owner updateNetworkDetails];
+                if (owner.displayMenuResult) owner.displayMenuResult(ipv4, ipv6);
+                owner.displayMenuResult = nil;
+            });
+        }
     }
-    if (showConnection || monitorItem) [menu addItem:NSMenuItem.separatorItem];
+    [menu addItem:NSMenuItem.separatorItem];
 
     NSString *problem = nil;
     NSArray<NSString *> *identifiers = ReadApps(&problem);
     if (identifiers.count == 0) {
         [self addItem:problem ?: L(@"Список приложений пуст") action:nullptr toMenu:menu];
     }
+    NSSet *running = [NSSet setWithArray:[NSWorkspace.sharedWorkspace.runningApplications valueForKey:@"bundleIdentifier"]];
     for (NSString *identifier in identifiers) {
         NSURL *url = FindApp(identifier);
         NSString *title = url ? AppName(url) : [identifier stringByAppendingString:L(@" (не найдено)")];
         NSMenuItem *item = [self addItem:title action:url ? @selector(selectApp:) : nullptr toMenu:menu];
         item.representedObject = identifier;
+        BOOL active = [running containsObject:identifier];
+        NSString *state = active ? L(@"Запущено") : L(@"Не запущено");
+        item.toolTip = state;
+        item.state = NSControlStateValueOn;
+        item.onStateImage = [NSImage imageWithSize:NSMakeSize(10, 10) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+            [(active ? NSColor.systemGreenColor : NSColor.systemRedColor) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect, 1, 1)] fill];
+            return YES;
+        }];
+        [item setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@", title, state]];
         if (url) {
             NSImage *icon = [[NSWorkspace.sharedWorkspace iconForFile:url.path] copy];
             icon.size = NSMakeSize(14, 14);
@@ -1450,11 +1788,56 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [self.statusItem.menu cancelTracking];
 }
 
-- (NSButton *)connectionCheckbox:(NSString *)title key:(NSString *)key {
-    NSButton *button = [NSButton checkboxWithTitle:title target:self action:@selector(changeConnectionField:)];
-    button.identifier = key;
-    button.state = ShowsConnectionField(key) ? NSControlStateValueOn : NSControlStateValueOff;
-    return button;
+- (NSView *)connectionToggle:(NSString *)title key:(NSString *)key {
+    NSSwitch *toggle = SettingsSwitch(title, ShowsConnectionField(key), self, @selector(changeConnectionField:));
+    toggle.identifier = key;
+    return SettingsRow(title, nil, @[toggle]);
+}
+
+- (NSArray<NSView *> *)closingControlsForIPChange:(BOOL)ipChange {
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    NSString *title = ipChange ? L(@"При смене IP") : L(@"При уходе в сон");
+    BOOL enabled = [settings boolForKey:ipChange ? ForceCloseOnIPChangeKey : CloseOnSleepKey];
+    NSSwitch *toggle = SettingsSwitch(title, enabled, self,
+        ipChange ? @selector(toggleForceClose) : @selector(toggleCloseOnSleep:));
+    ClosingRulePicker *picker = [[ClosingRulePicker alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    picker.ipChange = ipChange;
+    [picker addItemsWithTitles:@[L(@"Экстренное"), L(@"Безопасное"), L(@"Для каждого приложения")]];
+    AppCloseMode mode = ClosingModeForEvent(ipChange);
+    [picker selectItemAtIndex:mode];
+    [picker setAccessibilityLabel:title];
+    picker.target = self;
+    picker.action = @selector(changeEventClosingMode:);
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:SettingsRow(title, nil, @[picker, toggle])];
+    if (mode == AppCloseIndividual) {
+        NSString *problem = nil;
+        NSArray<NSString *> *apps = ReadApps(&problem);
+        NSDictionary *rules = ClosingRules(ipChange);
+        for (NSString *identifier in apps) {
+            NSURL *url = FindApp(identifier);
+            NSString *name = url ? AppName(url) : identifier;
+            NSInteger rule = [rules[identifier] integerValue];
+            ClosingRuleSwitch *choice = [[ClosingRuleSwitch alloc] initWithFrame:NSZeroRect];
+            choice.target = self;
+            choice.action = @selector(changeAppClosingRule:);
+            choice.appID = identifier;
+            choice.ipChange = ipChange;
+            choice.state = rule > 0;
+            [choice setAccessibilityLabel:name];
+            ClosingRulePicker *method = [[ClosingRulePicker alloc] initWithFrame:NSZeroRect pullsDown:NO];
+            method.appID = identifier;
+            method.ipChange = ipChange;
+            method.target = self;
+            method.action = @selector(changeAppClosingRule:);
+            [method addItemsWithTitles:@[L(@"Экстренное"), L(@"Безопасное")]];
+            [method selectItemAtIndex:ABS(rule) == 1 ? 0 : 1];
+            [method setAccessibilityLabel:name];
+            NSImage *icon = url ? [NSWorkspace.sharedWorkspace iconForFile:url.path] : nil;
+            [rows addObject:SettingsRow(name, icon, @[method, choice])];
+        }
+        if (!apps.count) [rows addObject:SettingsRow(problem ?: L(@"Список приложений пуст"), nil, @[])];
+    }
+    return @[SettingsGroup(rows)];
 }
 
 - (NSArray<NSView *> *)generalControls {
@@ -1473,44 +1856,31 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     updates.spacing = 12;
     NSTextField *connection = [NSTextField labelWithString:L(@"Информация о соединении")];
     connection.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    NSButton *forceClose = [NSButton checkboxWithTitle:L(@"Закрывать приложения при смене IP")
-        target:self action:@selector(toggleForceClose)];
-    forceClose.state = [NSUserDefaults.standardUserDefaults boolForKey:ForceCloseOnIPChangeKey]
-        ? NSControlStateValueOn : NSControlStateValueOff;
-    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
     NSTextField *closing = [NSTextField labelWithString:L(@"Закрытие приложений")];
     closing.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    NSButton *sleep = [NSButton checkboxWithTitle:L(@"Закрывать приложения при уходе в сон")
-        target:self action:@selector(toggleCloseOnSleep:)];
-    sleep.state = [settings boolForKey:CloseOnSleepKey] ? NSControlStateValueOn : NSControlStateValueOff;
-    NSStackView *ipClosing = [NSStackView stackViewWithViews:@[forceClose,
-        CloseModePicker([settings boolForKey:SafeCloseKey], self, @selector(changeCloseMode:), L(@"Режим закрытия при смене IP"))]];
-    ipClosing.spacing = 12;
-    NSStackView *sleepClosing = [NSStackView stackViewWithViews:@[sleep,
-        CloseModePicker([settings boolForKey:SafeSleepCloseKey], self, @selector(changeSleepCloseMode:), L(@"Режим закрытия при уходе в сон"))]];
-    sleepClosing.spacing = 12;
     NSTextField *sleepDetail = [NSTextField wrappingLabelWithString:L(@"При закрытии крышки настройка срабатывает, если компьютер уходит в сон. Приложение может не успеть закрыться до сна.")];
     sleepDetail.preferredMaxLayoutWidth = 460;
     sleepDetail.textColor = NSColor.secondaryLabelColor;
     SMAppServiceStatus status = SMAppService.mainAppService.status;
-    NSButton *login = [NSButton checkboxWithTitle:L(@"Запускать при входе")
-        target:self action:@selector(toggleLogin)];
-    login.state = status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    NSString *loginTitle = L(@"Запускать при входе");
+    NSSwitch *login = SettingsSwitch(loginTitle, status == SMAppServiceStatusEnabled, self, @selector(toggleLogin));
     NSTextField *startup = [NSTextField labelWithString:L(@"Автозапуск")];
     startup.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    NSMutableArray<NSView *> *controls = [@[updates, [self languageRow], startup, login] mutableCopy];
+    NSMutableArray<NSView *> *controls = [@[updates, [self languageRow], startup,
+        SettingsGroup(@[SettingsRow(loginTitle, nil, @[login])])] mutableCopy];
     if (status == SMAppServiceStatusRequiresApproval) {
         login.enabled = NO;
         [controls addObject:[NSButton buttonWithTitle:L(@"Разрешить запуск при входе…")
             target:self action:@selector(toggleLogin)]];
     }
-    [controls addObjectsFromArray:@[
-        connection,
-        [self connectionCheckbox:L(@"Показывать IPv4") key:ShowIPv4Key],
-        [self connectionCheckbox:L(@"Показывать IPv6") key:ShowIPv6Key],
-        [self connectionCheckbox:L(@"Показывать страну") key:ShowCountryKey],
-        closing, ipClosing, sleepClosing, CloseModeDescription(), sleepDetail
-    ]];
+    [controls addObjectsFromArray:@[connection, SettingsGroup(@[
+        [self connectionToggle:L(@"Показывать IPv4") key:ShowIPv4Key],
+        [self connectionToggle:L(@"Показывать IPv6") key:ShowIPv6Key],
+        [self connectionToggle:L(@"Показывать страну") key:ShowCountryKey]
+    ]), closing]];
+    [controls addObjectsFromArray:[self closingControlsForIPChange:YES]];
+    [controls addObjectsFromArray:[self closingControlsForIPChange:NO]];
+    [controls addObjectsFromArray:@[CloseModeDescription(), sleepDetail]];
     [controls addObject:[NSButton buttonWithTitle:L(@"Открыть конфигурационный файл…")
         target:self action:@selector(editConfig)]];
     return controls;
@@ -1532,26 +1902,59 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 - (NSArray<NSView *> *)notificationControls {
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
     BOOL enabled = [settings boolForKey:NotifyIPChangesKey];
-    NSButton *notify = [NSButton checkboxWithTitle:L(@"Уведомлять при смене IP")
-        target:self action:@selector(toggleIPNotifications)];
-    notify.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    NSString *notifyTitle = L(@"Уведомлять при смене IP");
+    NSSwitch *notify = SettingsSwitch(notifyTitle, enabled, self, @selector(toggleIPNotifications));
     notify.enabled = !self.requestingNotifications;
     NSStackView *details = [self notificationDetailsRowWithSelection:[settings integerForKey:NotificationDetailsKey]
         action:@selector(changeNotificationDetails:)];
     NSButton *test = [NSButton buttonWithTitle:self.testingNotification ? L(@"Проверяю соединение…") : L(@"Проверить уведомление")
         target:self action:@selector(testIPNotification)];
     test.enabled = enabled && !self.testingNotification;
-    return @[notify, details, test];
+    return @[SettingsGroup(@[SettingsRow(notifyTitle, nil, @[notify])]), details, test];
+}
+
+- (NSArray<NSView *> *)diagnosticsControls {
+    NSString *title = L(@"Скрывать IP-адреса на экране");
+    NSSwitch *mask = SettingsSwitch(title, [InterfacePreferences() boolForKey:MaskAddressesKey],
+        self, @selector(toggleAddressMask:));
+    NSTextField *description = [NSTextField wrappingLabelWithString:
+        L(@"Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются.")];
+    description.preferredMaxLayoutWidth = 460;
+    description.textColor = NSColor.secondaryLabelColor;
+    NSScrollView *log = [NSTextView scrollableTextView];
+    NSTextView *text = (NSTextView *)log.documentView;
+    text.editable = NO;
+    text.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    text.string = self.journal.text ?: @"";
+    text.textContainerInset = NSMakeSize(6, 6);
+    [log.heightAnchor constraintEqualToConstant:275].active = YES;
+    self.journalView = text;
+    return @[SettingsGroup(@[SettingsRow(title, nil, @[mask])]), description, log,
+        [NSButton buttonWithTitle:L(@"Скопировать диагностику") target:self action:@selector(copyDiagnostics)]];
+}
+
+- (void)copyDiagnostics {
+    NSPasteboard *clipboard = NSPasteboard.generalPasteboard;
+    [clipboard clearContents];
+    [clipboard setString:self.journal.text ?: @"" forType:NSPasteboardTypeString];
+}
+
+- (void)toggleAddressMask:(NSSwitch *)sender {
+    [InterfacePreferences() setBool:sender.state == NSControlStateValueOn forKey:MaskAddressesKey];
+    if (self.prompt) [self refreshIPs];
 }
 
 - (void)refreshSettings {
     if (!self.settingsWindow) return;
     self.settingsWindow.title = L(@"Настройки Route Shield");
     BOOL focusedUpdate = self.updateButton && self.settingsWindow.firstResponder == self.updateButton;
-    NSString *selected = self.settingsTabs.selectedTabViewItem.identifier;
+    NSTabViewItem *current = self.settingsTabs.selectedTabViewItem;
+    NSString *selected = current.identifier;
+    NSPoint offset = [(NSScrollView *)current.view contentView].bounds.origin;
     NSTabView *tabs = [[NSTabView alloc] initWithFrame:self.settingsWindow.contentView.bounds];
     [tabs addTabViewItem:SettingsTab(@"general", L(@"Основные"), [self generalControls])];
     [tabs addTabViewItem:SettingsTab(@"notifications", L(@"Уведомления"), [self notificationControls])];
+    [tabs addTabViewItem:SettingsTab(@"diagnostics", L(@"Диагностика"), [self diagnosticsControls])];
     NSButton *about = [NSButton buttonWithTitle:L(@"Репозиторий на GitHub") target:self action:@selector(openRepository)];
     about.bordered = NO;
     about.attributedTitle = [[NSAttributedString alloc] initWithString:about.title attributes:@{
@@ -1561,9 +1964,20 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     }];
     [tabs addTabViewItem:SettingsTab(@"about", L(@"О нас"), @[[NSTextField labelWithString:GuardName], about])];
     if (selected) [tabs selectTabViewItemWithIdentifier:selected];
+    tabs.delegate = self;
     self.settingsTabs = tabs;
     self.settingsWindow.contentView = tabs;
+    [tabs layoutSubtreeIfNeeded];
+    NSScrollView *scroll = (NSScrollView *)tabs.selectedTabViewItem.view;
+    [scroll.contentView scrollToPoint:[scroll.contentView constrainBoundsRect:
+        NSMakeRect(offset.x, offset.y, scroll.contentView.bounds.size.width, scroll.contentView.bounds.size.height)].origin];
+    [scroll reflectScrolledClipView:scroll.contentView];
     if (focusedUpdate) [self.settingsWindow makeFirstResponder:self.updateButton];
+}
+
+- (void)tabView:(NSTabView *)tabView didSelectTabViewItem:(NSTabViewItem *)item {
+    (void)tabView;
+    if ([item.identifier isEqual:@"diagnostics"]) self.journalView.string = self.journal.text ?: @"";
 }
 
 - (void)openRepository {
@@ -1713,7 +2127,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     }];
 }
 
-- (void)changeConnectionField:(NSButton *)sender {
+- (void)changeConnectionField:(NSSwitch *)sender {
     [InterfacePreferences() setBool:sender.state == NSControlStateValueOn forKey:sender.identifier];
     if (self.prompt) [self refreshIPs];
 }
@@ -1988,7 +2402,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         __weak GuardApp *weakSelf = self;
         self.ipMonitor = [[IPMonitor alloc] initWithHandler:^IPChangeCompletion {
             return [weakSelf beginIPChange];
-        }];
+        } details:self.networkDetails journal:self.journal];
+        self.ipMonitor.statusChanged = ^{ [weakSelf updateNetworkDetails]; };
     }
 }
 
@@ -2018,7 +2433,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 - (void)toggleForceClose {
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
     BOOL enabled = [settings boolForKey:ForceCloseOnIPChangeKey];
-    if (!enabled && ![settings boolForKey:SafeCloseKey]) {
+    if (!enabled && ClosingModeForEvent(YES) == AppCloseEmergency) {
         NSAlert *alert = [[NSAlert alloc] init];
         alert.alertStyle = NSAlertStyleWarning;
         alert.messageText = L(@"Принудительно закрывать приложения при смене IP?");
@@ -2037,86 +2452,137 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [self refreshSettings];
 }
 
-- (void)toggleCloseOnSleep:(NSButton *)sender {
+- (void)toggleCloseOnSleep:(NSSwitch *)sender {
     [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:CloseOnSleepKey];
 }
 
-- (void)changeCloseMode:(NSPopUpButton *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.indexOfSelectedItem == 1 forKey:SafeCloseKey];
+- (void)changeEventClosingMode:(ClosingRulePicker *)sender {
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    NSInteger mode = sender.indexOfSelectedItem;
+    [settings setBool:mode == AppCloseIndividual forKey:IndividualModeKey(sender.ipChange)];
+    if (mode != AppCloseIndividual)
+        [settings setBool:mode == AppCloseSafe forKey:sender.ipChange ? SafeCloseKey : SafeSleepCloseKey];
+    [self refreshSettings];
 }
 
-- (void)changeSleepCloseMode:(NSPopUpButton *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.indexOfSelectedItem == 1 forKey:SafeSleepCloseKey];
+- (void)changeAppClosingRule:(NSControl *)sender {
+    BOOL isToggle = [sender isKindOfClass:ClosingRuleSwitch.class];
+    ClosingRuleSwitch *toggle = isToggle ? (ClosingRuleSwitch *)sender : nil;
+    ClosingRulePicker *picker = isToggle ? nil : (ClosingRulePicker *)sender;
+    BOOL ipChange = toggle ? toggle.ipChange : picker.ipChange;
+    NSString *appID = toggle ? toggle.appID : picker.appID;
+    NSMutableDictionary *rules = [ClosingRules(ipChange) mutableCopy];
+    NSInteger old = [rules[appID] integerValue];
+    NSInteger method = picker ? picker.indexOfSelectedItem + 1 : (ABS(old) ?: 2);
+    BOOL enabled = toggle ? toggle.state == NSControlStateValueOn : old > 0;
+    rules[appID] = @(enabled ? method : -method);
+    [NSUserDefaults.standardUserDefaults setObject:rules forKey:IndividualRulesKey(ipChange)];
 }
 
 - (void)closeAppsForSleep {
-    if ([NSUserDefaults.standardUserDefaults boolForKey:CloseOnSleepKey]) {
-        [self closeTrackedAppsForIPChange:NO completion:nil];
-    }
+    if (![NSUserDefaults.standardUserDefaults boolForKey:CloseOnSleepKey]) return;
+    [self.journal add:L(@"Уход в сон")];
+    [self closeTrackedAppsForIPChange:NO completion:^(NSArray<NSString *> *identifiers, NSString *body) {
+        (void)identifiers;
+        if (body.length && [NSUserDefaults.standardUserDefaults boolForKey:NotifyIPChangesKey])
+            [self postIPNotification:L(@"Закрытие приложений при уходе в сон") body:body completion:nil];
+    }];
 }
 
-- (void)closeTrackedAppsForIPChange:(BOOL)ipChange completion:(void (^)(NSArray<NSString *> *))completion {
-    BOOL safe = [NSUserDefaults.standardUserDefaults boolForKey:ipChange ? SafeCloseKey : SafeSleepCloseKey];
+- (void)closeTrackedAppsForIPChange:(BOOL)ipChange
+    completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
+    AppCloseMode eventMode = ClosingModeForEvent(ipChange);
+    NSDictionary *rules = eventMode == AppCloseIndividual ? ClosingRules(ipChange) : nil;
     NSString *problem = nil;
-    NSUInteger running = 0;
+    NSArray<NSRunningApplication *> *running = RunningTrackedApps(&problem);
+    NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
     NSMutableArray<NSRunningApplication *> *pending = [NSMutableArray array];
-    NSMutableDictionary<NSNumber *, NSString *> *names = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSNumber *> *deadlines = [NSMutableDictionary dictionary];
+    NSMutableSet<NSString *> *unconfirmed = [NSMutableSet set];
+    NSMutableSet<NSString *> *rejected = [NSMutableSet set];
     if (!self.closingPIDs) self.closingPIDs = [NSMutableSet set];
-    for (NSRunningApplication *app in RunningTrackedApps(&problem)) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    for (NSRunningApplication *app in running) {
+        NSString *identifier = app.bundleIdentifier;
+        NSInteger rule = [rules[identifier] integerValue];
+        if (rules && rule <= 0) continue;
+        BOOL safe = rules ? rule == 2 : eventMode == AppCloseSafe;
+        names[identifier] = app.localizedName ?: identifier;
         NSNumber *pid = @(app.processIdentifier);
-        if ([self.closingPIDs containsObject:pid] && (ipChange || safe)) continue;
-        running++;
-        if (!(safe ? [app terminate] : [app forceTerminate])) continue;
-        if (!completion) continue;
+        if ([self.closingPIDs containsObject:pid] && (ipChange || safe)) {
+            [unconfirmed addObject:identifier];
+            continue;
+        }
+        if (!(safe ? [app terminate] : [app forceTerminate])) {
+            [rejected addObject:identifier];
+            continue;
+        }
         [self.closingPIDs addObject:pid];
         [pending addObject:app];
+        deadlines[pid] = @(now + (safe ? 60 : 5));
     }
-    for (NSRunningApplication *app in pending) {
-        NSNumber *pid = @(app.processIdentifier);
-        names[pid] = app.localizedName ?: app.bundleIdentifier ?: pid.stringValue;
-    }
-    if (ipChange) {
-        self.lastIPEvent = problem ? [self.lastIPEvent stringByAppendingString:L(@" · ошибка в .env")] :
-            [self.lastIPEvent stringByAppendingFormat:L(@" · запросов на закрытие %lu из %lu"),
-                (unsigned long)pending.count, (unsigned long)running];
-    }
-    if (!completion) return;
-    if (pending.count == 0) {
-        completion(@[]);
+    if (names.count || problem)
+        [self.journal add:[NSString stringWithFormat:L(@"Запросов на закрытие: %lu"), (unsigned long)deadlines.count]];
+    void (^finish)(void) = ^{
+        NSMutableArray<NSString *> *ids = [NSMutableArray array];
+        NSMutableArray<NSString *> *closed = [NSMutableArray array];
+        NSMutableArray<NSString *> *remaining = [NSMutableArray array];
+        NSMutableArray<NSString *> *failed = [NSMutableArray array];
+        for (NSString *identifier in [names keysSortedByValueUsingSelector:@selector(localizedStandardCompare:)]) {
+            if ([rejected containsObject:identifier]) [failed addObject:names[identifier]];
+            else if ([unconfirmed containsObject:identifier]) [remaining addObject:names[identifier]];
+            else {
+                [ids addObject:identifier];
+                [closed addObject:names[identifier]];
+            }
+        }
+        NSMutableArray *lines = [NSMutableArray array];
+        if (closed.count) [lines addObject:[NSString stringWithFormat:L(@"Закрыты: %@"), [closed componentsJoinedByString:@", "]]];
+        if (remaining.count) [lines addObject:[NSString stringWithFormat:L(@"Закрытие не подтверждено: %@"), [remaining componentsJoinedByString:@", "]]];
+        if (failed.count) [lines addObject:[NSString stringWithFormat:L(@"Не удалось отправить запрос: %@"), [failed componentsJoinedByString:@", "]]];
+        if (problem) [lines addObject:L(@"Не удалось прочитать список приложений.")];
+        if (lines.count) [self.journal add:[NSString stringWithFormat:L(@"Закрытие: завершено %lu, не подтверждено %lu"),
+            (unsigned long)closed.count, (unsigned long)(remaining.count + failed.count)]];
+        completion(ids, [lines componentsJoinedByString:@"\n"]);
+    };
+    if (!deadlines.count) {
+        finish();
         return;
     }
-
-    NSMutableOrderedSet<NSString *> *closed = [NSMutableOrderedSet orderedSet];
-    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + (safe ? 60 : 5);
     NSTimer *confirmation = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {
-        BOOL expired = NSProcessInfo.processInfo.systemUptime >= deadline;
+        NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime;
         for (NSRunningApplication *app in [pending copy]) {
-            BOOL terminated = app.terminated;
-            if (!terminated && !expired) continue;
             NSNumber *pid = @(app.processIdentifier);
-            if (terminated && names[pid]) [closed addObject:names[pid]];
+            BOOL terminated = app.terminated;
+            if (!terminated && elapsed < deadlines[pid].doubleValue) continue;
+            if (!terminated) [unconfirmed addObject:app.bundleIdentifier];
             [self.closingPIDs removeObject:pid];
+            [deadlines removeObjectForKey:pid];
             [pending removeObjectIdenticalTo:app];
         }
-        if (pending.count) return;
+        if (deadlines.count) return;
         [timer invalidate];
-        completion([closed.array sortedArrayUsingSelector:@selector(localizedStandardCompare:)]);
+        finish();
     }];
     [NSRunLoop.mainRunLoop addTimer:confirmation forMode:NSRunLoopCommonModes];
 }
 
 - (IPChangeCompletion)beginIPChange {
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    [self.journal add:L(@"Подтверждена смена IP")];
+    NSUInteger revision = ++self.closeEvent;
+    self.reopenApps = nil;
     NSString *time = [NSDateFormatter localizedStringFromDate:NSDate.date
         dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle];
     self.lastIPEvent = [L(@"Смена IP · ") stringByAppendingString:time];
     BOOL notify = [settings boolForKey:NotifyIPChangesKey];
     dispatch_group_t event = dispatch_group_create();
-    __block NSArray<NSString *> *closed = nil;
+    __block NSString *closeBody = nil;
     if ([settings boolForKey:ForceCloseOnIPChangeKey]) {
         dispatch_group_enter(event);
-        [self closeTrackedAppsForIPChange:YES completion:^(NSArray<NSString *> *names) {
-            closed = names;
+        [self closeTrackedAppsForIPChange:YES completion:^(NSArray<NSString *> *identifiers, NSString *body) {
+            closeBody = body;
+            if (self.closeEvent == revision) self.reopenApps = identifiers;
             dispatch_group_leave(event);
         }];
     }
@@ -2136,10 +2602,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
                 }];
         });
         dispatch_group_notify(event, dispatch_get_main_queue(), ^{
-            if (closed.count && [settings boolForKey:NotifyIPChangesKey]) {
-                [self postIPNotification:L(@"Приложения закрыты после смены IP")
-                    body:[closed componentsJoinedByString:@"\n"] completion:nil];
-            }
+            if (closeBody.length && [settings boolForKey:NotifyIPChangesKey])
+                [self postIPNotification:L(@"Результат закрытия приложений") body:closeBody completion:nil];
         });
     };
 }
@@ -2247,6 +2711,10 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 }
 
 - (void)askToOpen:(NSString *)identifier {
+    [self askToOpenTargets:@[identifier]];
+}
+
+- (void)askToOpenTargets:(NSArray<NSString *> *)targets {
     if (self.prompt || self.opening) {
         [NSApp activateIgnoringOtherApps:YES];
         [self.prompt makeKeyAndOrderFront:nil];
@@ -2255,32 +2723,48 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 
     NSString *problem = nil;
     NSArray<NSString *> *identifiers = ReadApps(&problem);
-    NSURL *url = [identifiers containsObject:identifier] ? FindApp(identifier) : nil;
-    if (!url) {
+    NSMutableArray<NSString *> *valid = [NSMutableArray array];
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    for (NSString *identifier in targets) {
+        NSURL *url = [identifiers containsObject:identifier] ? FindApp(identifier) : nil;
+        if (url) { [valid addObject:identifier]; [urls addObject:url]; }
+    }
+    if (!urls.count) {
         ShowMessage(L(@"Запуск отменён"), problem ?: L(@"Приложение не установлено или его Bundle ID отсутствует в .env."));
         if (self.shortcutTarget) [self quit];
         return;
     }
 
-    self.pendingTarget = identifier;
+    self.pendingTargets = valid;
     const CGFloat textWidth = 412;
     const CGFloat iconSize = 108;
-    self.prompt = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 592, 324)
+    self.prompt = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 592, urls.count > 1 ? 365 : 324)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.prompt.backgroundColor = AppWindowBackground();
     self.prompt.releasedWhenClosed = NO;
     self.prompt.title = GuardName;
     self.prompt.delegate = self;
 
-    NSString *appName = AppName(url);
-    NSTextField *heading = [NSTextField wrappingLabelWithString:
-        [NSString stringWithFormat:L(@"Открыть «%@»?"), appName]];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSURL *url in urls) [names addObject:AppName(url)];
+    NSString *appName = [names componentsJoinedByString:@", "];
+    NSTextField *heading = [NSTextField wrappingLabelWithString:urls.count == 1 ?
+        [NSString stringWithFormat:L(@"Открыть «%@»?"), appName] :
+        [NSString stringWithFormat:L(@"Открыть приложения (%lu)?"), (unsigned long)urls.count]];
     heading.font = [NSFont systemFontOfSize:21 weight:NSFontWeightBold];
     heading.maximumNumberOfLines = 2;
     ((NSTextFieldCell *)heading.cell).truncatesLastVisibleLine = YES;
-    heading.toolTip = heading.stringValue;
-    self.promptHelp = [NSTextField wrappingLabelWithString:
-        L(@"Сверьте внешние адреса с адресами VPN перед запуском.")];
+    heading.toolTip = appName;
+    NSString *guidance = L(@"Сверьте внешние адреса с адресами VPN перед запуском.");
+    if (urls.count > 1) {
+        guidance = [[appName stringByAppendingString:@"\n"] stringByAppendingString:guidance];
+    }
+    self.promptHelp = [NSTextField wrappingLabelWithString:guidance];
+    if (urls.count > 1) {
+        self.promptHelp.maximumNumberOfLines = 3;
+        ((NSTextFieldCell *)self.promptHelp.cell).truncatesLastVisibleLine = YES;
+        self.promptHelp.toolTip = appName;
+    }
     self.promptHelp.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
     self.country = [NSTextField wrappingLabelWithString:@""];
     self.country.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
@@ -2313,7 +2797,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     }
 
     NSImageView *icon = [[NSImageView alloc] initWithFrame:NSZeroRect];
-    icon.image = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+    icon.image = urls.count == 1 ? [NSWorkspace.sharedWorkspace iconForFile:urls.firstObject.path] :
+        [NSImage imageWithSystemSymbolName:@"square.grid.2x2" accessibilityDescription:appName];
     icon.imageScaling = NSImageScaleProportionallyUpOrDown;
     [icon setAccessibilityLabel:appName];
     icon.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2346,7 +2831,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     self.ipv6.hidden = !ShowsConnectionField(ShowIPv6Key);
     self.country.hidden = !ShowsConnectionField(ShowCountryKey);
     BOOL showConnection = !self.ipv4.hidden || !self.ipv6.hidden || !self.country.hidden;
-    self.promptHelp.hidden = !showConnection;
+    self.promptHelp.hidden = !showConnection && self.pendingTargets.count < 2;
     self.refreshButton.hidden = !showConnection;
     self.openButton.enabled = !showConnection;
     if (!showConnection) return;
@@ -2357,8 +2842,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     self.refreshButton.enabled = NO;
     CheckIPs(^(NSString *ipv4, NSString *ipv6) {
         if (self.prompt != prompt || self.promptCheckRevision != revision) return;
-        self.ipv4.stringValue = [@"IPv4   " stringByAppendingString:ipv4];
-        self.ipv6.stringValue = [@"IPv6   " stringByAppendingString:ipv6];
+        self.ipv4.stringValue = [@"IPv4   " stringByAppendingString:DisplayedAddress(ipv4, AF_INET)];
+        self.ipv6.stringValue = [@"IPv6   " stringByAppendingString:DisplayedAddress(ipv6, AF_INET6)];
         self.refreshButton.enabled = YES;
         self.openButton.enabled = YES;
         if (!self.country.hidden) {
@@ -2383,36 +2868,42 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     }
     if (notification.object != self.prompt) return;
     self.prompt = nil;
-    self.pendingTarget = nil;
+    self.pendingTargets = nil;
     if (self.shortcutTarget && !self.opening) [self quit];
 }
 
 - (void)confirmOpen {
     if (!self.openButton.enabled || !self.prompt || self.opening) return;
     self.opening = YES;
-    NSString *identifier = self.pendingTarget;
+    NSArray<NSString *> *targets = self.pendingTargets;
     [self.prompt close];
 
     NSString *problem = nil;
     NSArray<NSString *> *identifiers = ReadApps(&problem);
-    NSURL *url = [identifiers containsObject:identifier] ? FindApp(identifier) : nil;
-    if (!url) {
-        self.opening = NO;
-        ShowMessage(L(@"Запуск отменён"), problem ?: L(@"Приложение не установлено или удалено из .env."));
-        if (self.shortcutTarget) [self quit];
-        return;
+    dispatch_group_t launches = dispatch_group_create();
+    NSMutableArray<NSString *> *errors = [NSMutableArray array];
+    for (NSString *identifier in targets) {
+        NSURL *url = [identifiers containsObject:identifier] ? FindApp(identifier) : nil;
+        if (!url) {
+            [errors addObject:problem ?: L(@"Приложение не установлено или удалено из .env.")];
+            continue;
+        }
+        dispatch_group_enter(launches);
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:url
+            configuration:NSWorkspaceOpenConfiguration.configuration completionHandler:^(
+                NSRunningApplication *app, NSError *error) {
+            (void)app;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (error) [errors addObject:error.localizedDescription];
+                dispatch_group_leave(launches);
+            });
+        }];
     }
-
-    [NSWorkspace.sharedWorkspace openApplicationAtURL:url
-        configuration:NSWorkspaceOpenConfiguration.configuration completionHandler:^(
-            NSRunningApplication *app, NSError *error) {
-        (void)app;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.opening = NO;
-            if (error) ShowMessage(L(@"Не удалось открыть приложение"), error.localizedDescription);
-            if (self.shortcutTarget) [self quit];
-        });
-    }];
+    dispatch_group_notify(launches, dispatch_get_main_queue(), ^{
+        self.opening = NO;
+        if (errors.count) ShowMessage(L(@"Не удалось открыть приложение"), [errors componentsJoinedByString:@"\n"]);
+        if (self.shortcutTarget) [self quit];
+    });
 }
 
 - (void)createLaunchers {

@@ -186,9 +186,9 @@ internal static class Program
             {
                 Require(await graceful.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) == "ready",
                     "Test window launched");
-                var closed = await WindowsApps.Close([tracked], CloseMode.Safe).WaitAsync(TimeSpan.FromSeconds(10));
+                var closed = await WindowsApps.Close([tracked], new Dictionary<Guid, CloseMode> { [tracked.Id] = CloseMode.Safe }).WaitAsync(TimeSpan.FromSeconds(10));
                 Require(await graceful.StandardOutput.ReadLineAsync() == "close requested" && graceful.ExitCode == 0 &&
-                    closed.SequenceEqual(["Tracked test app"]), "Safe mode sends a normal closing request");
+                    closed is [{ Outcome: ClosingOutcome.Closed }], "Safe mode sends a normal closing request");
             }
             finally { StopChild(graceful); }
 
@@ -201,10 +201,11 @@ internal static class Program
                     Require(await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) == "ready",
                         "Test process launched");
                 Require(WindowsApps.IsAnyRunning([tracked]), "Tracked app opened directly is found");
-                _ = await WindowsApps.Close([tracked], CloseMode.Safe);
+                var result = await WindowsApps.Close([tracked], new Dictionary<Guid, CloseMode> { [tracked.Id] = CloseMode.Safe });
+                Require(result is [{ Outcome: ClosingOutcome.RequestFailed }], "A missing main window is reported");
                 Require(!first.HasExited && !second.HasExited, "Safe mode leaves apps without a main window running");
-                var closed = await WindowsApps.Close([tracked], CloseMode.Emergency);
-                Require(closed.SequenceEqual(["Tracked test app"]), "Confirmed instances are grouped by app");
+                var closed = await WindowsApps.Close([tracked], new Dictionary<Guid, CloseMode> { [tracked.Id] = CloseMode.Emergency });
+                Require(closed is [{ Outcome: ClosingOutcome.Closed }], "Confirmed instances are grouped by app");
                 Require(first.HasExited && second.HasExited && !other.HasExited, "Only processes matching the full path are closed");
             }
             finally
@@ -231,7 +232,16 @@ internal static class Program
             settings.SleepClosingMode = CloseMode.Safe;
             monitor.CloseForSleep();
             Require(!child.HasExited, "Safe sleep mode leaves windowless apps running");
-            settings.SleepClosingMode = CloseMode.Emergency;
+            settings.SleepClosingMode = CloseMode.Individual;
+            settings.IPClosingRules[tracked.Id] = new(true, CloseMode.Safe);
+            monitor.CloseForSleep();
+            Require(!child.HasExited, "An IP rule does not enable an individual sleep rule");
+            settings.SleepClosingRules[tracked.Id] = new(true, CloseMode.Emergency);
+            settings.CloseOnSleep = false;
+            monitor.CloseForSleep();
+            Require(!child.HasExited && settings.SleepClosingRules[tracked.Id].Enabled,
+                "The sleep switch suspends individual rules without clearing them");
+            settings.CloseOnSleep = true;
             monitor.CloseForSleep();
             Require(child.WaitForExit(5000), "Emergency sleep mode closes the app independently of the IP mode");
         }

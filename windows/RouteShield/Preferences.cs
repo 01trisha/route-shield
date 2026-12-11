@@ -2,7 +2,9 @@ using System.Text.Json;
 
 namespace RouteShield;
 
-internal enum CloseMode { Emergency, Safe }
+internal enum CloseMode { Emergency, Safe, Individual }
+
+internal sealed record AppClosingRule(bool Enabled = false, CloseMode Mode = CloseMode.Safe);
 
 internal enum NotificationDetails { Address, Country, Both }
 
@@ -19,6 +21,9 @@ internal sealed class Preferences
     public bool ShowIPv4 { get; set; } = true;
     public bool ShowIPv6 { get; set; } = true;
     public bool ShowCountry { get; set; } = true;
+    public bool MaskAddresses { get; set; }
+    public Dictionary<Guid, AppClosingRule> IPClosingRules { get; set; } = [];
+    public Dictionary<Guid, AppClosingRule> SleepClosingRules { get; set; } = [];
     public bool Notify { get; set; }
     public bool ForceClose { get; set; }
     public bool CloseOnSleep { get; set; }
@@ -42,7 +47,23 @@ internal sealed class Preferences
         if (!Enum.IsDefined(settings.ClosingMode)) settings.ClosingMode = CloseMode.Emergency;
         if (!Enum.IsDefined(settings.SleepClosingMode)) settings.SleepClosingMode = CloseMode.Emergency;
         if (!Enum.IsDefined(settings.Details)) settings.Details = NotificationDetails.Address;
+        settings.IPClosingRules = ValidateRules(settings.IPClosingRules);
+        settings.SleepClosingRules = ValidateRules(settings.SleepClosingRules);
         return settings;
+    }
+
+    private static Dictionary<Guid, AppClosingRule> ValidateRules(Dictionary<Guid, AppClosingRule>? rules) =>
+        rules?.Where(entry => entry.Value is not null && entry.Value.Mode is CloseMode.Safe or CloseMode.Emergency)
+            .ToDictionary() ?? [];
+
+    internal Dictionary<Guid, CloseMode> ActiveClosingRules(bool ipChange)
+    {
+        if (!(ipChange ? ForceClose : CloseOnSleep)) return [];
+        var mode = ipChange ? ClosingMode : SleepClosingMode;
+        if (mode != CloseMode.Individual) return Apps.ToDictionary(app => app.Id, _ => mode);
+        var rules = ipChange ? IPClosingRules : SleepClosingRules;
+        return Apps.Where(app => rules.TryGetValue(app.Id, out var item) && item.Enabled)
+            .ToDictionary(app => app.Id, app => rules[app.Id].Mode);
     }
 
     internal void Save()
