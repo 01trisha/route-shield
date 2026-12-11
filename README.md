@@ -3,7 +3,7 @@
   <h1>Route Shield</h1>
   <p>Показывает внешний IP, предупреждает о его смене и по настройке закрывает выбранные приложения.</p>
   <p><strong>Русский</strong> · <a href="README.en.md">English</a></p>
-  <p><a href="https://github.com/01trisha/route-shield/releases/latest">Скачать для macOS</a> · <a href="https://github.com/01trisha/route-shield/releases/tag/windows-v2.0.0-beta.1">Windows (бета)</a> · <a href="#установка">Установка</a></p>
+  <p><a href="https://github.com/01trisha/route-shield/releases/latest">Скачать для macOS</a> · <a href="https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.0-beta.1">Windows (бета)</a> · <a href="#установка">Установка</a></p>
 </div>
 
 ## Что умеет
@@ -70,7 +70,7 @@ cd route-shield
 
 ### Windows
 
-1. Скачайте установщик `*-Setup.exe` или ZIP из раздела **Assets** в [бета-релизе для Windows](https://github.com/01trisha/route-shield/releases/tag/windows-v2.0.0-beta.1).
+1. Скачайте установщик `*-Setup.exe` или ZIP из раздела **Assets** в [бета-релизе для Windows](https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.0-beta.1).
 2. Запустите установщик или распакуйте ZIP целиком и откройте `RouteShield.exe`. .NET уже входит в сборку. Иконка появится в области уведомлений рядом с часами.
 
 ## Поддерживаемые платформы

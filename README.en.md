@@ -3,7 +3,7 @@
   <h1>Route Shield</h1>
   <p>See your public IP, get notified when it changes, and choose which apps to close.</p>
   <p><a href="README.md">Русский</a> · <strong>English</strong></p>
-  <p><a href="https://github.com/01trisha/route-shield/releases/latest">Download for macOS</a> · <a href="https://github.com/01trisha/route-shield/releases/tag/windows-v2.0.0-beta.1">Windows (beta)</a> · <a href="#installation">Installation</a></p>
+  <p><a href="https://github.com/01trisha/route-shield/releases/latest">Download for macOS</a> · <a href="https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.0-beta.1">Windows (beta)</a> · <a href="#installation">Installation</a></p>
 </div>
 
 ## What it does
@@ -70,7 +70,7 @@ cd route-shield
 
 ### Windows
 
-1. Download the `*-Setup.exe` installer or the ZIP from **Assets** in the [Windows beta release](https://github.com/01trisha/route-shield/releases/tag/windows-v2.0.0-beta.1).
+1. Download the `*-Setup.exe` installer or the ZIP from **Assets** in the [Windows beta release](https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.0-beta.1).
 2. Run the installer or extract the entire ZIP and open `RouteShield.exe`. .NET is included. The icon appears in the notification area near the clock.
 
 ## Supported platforms
