@@ -909,8 +909,12 @@ static NSTabViewItem *SettingsTab(NSString *identifier, NSString *title, NSArray
     return tab;
 }
 
+static NSString *CloseModeHelp() {
+    return L(@"Экстренное быстрее разрывает соединения, но может потерять несохранённые данные. Безопасное даёт приложению сохранить изменения, но оно может ждать ответа или остаться открытым.");
+}
+
 static NSTextField *CloseModeDescription() {
-    NSTextField *label = [NSTextField wrappingLabelWithString:L(@"Экстренное быстрее разрывает соединения, но может потерять несохранённые данные. Безопасное даёт приложению сохранить изменения, но оно может ждать ответа или остаться открытым.")];
+    NSTextField *label = [NSTextField wrappingLabelWithString:CloseModeHelp()];
     label.preferredMaxLayoutWidth = 460;
     label.textColor = NSColor.secondaryLabelColor;
     return label;
@@ -926,7 +930,20 @@ static NSPopUpButton *CloseModePicker(BOOL safe, id target, SEL action, NSString
     return mode;
 }
 
-static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *controls) {
+static NSImageView *SettingsHelpIcon(NSString *help) {
+    NSImage *image = [NSImage imageWithSystemSymbolName:@"exclamationmark.circle" accessibilityDescription:nil];
+    NSImageView *view = [NSImageView imageViewWithImage:image];
+    view.imageScaling = NSImageScaleProportionallyUpOrDown;
+    view.contentTintColor = NSColor.secondaryLabelColor;
+    view.toolTip = help;
+    [view setAccessibilityElement:YES];
+    [view setAccessibilityLabel:help];
+    [view.widthAnchor constraintEqualToConstant:15].active = YES;
+    [view.heightAnchor constraintEqualToConstant:15].active = YES;
+    return view;
+}
+
+static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *controls, NSString *help = nil) {
     NSTextField *label = [NSTextField labelWithString:title];
     label.font = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightSemibold];
     label.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -941,6 +958,7 @@ static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *co
         [views addObject:image];
     }
     [views addObject:label];
+    if (help) [views addObject:SettingsHelpIcon(help)];
     if (controls.count) {
         NSView *spacer = [[NSView alloc] initWithFrame:NSZeroRect];
         [spacer.widthAnchor constraintGreaterThanOrEqualToConstant:0].active = YES;
@@ -1873,7 +1891,9 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [picker setAccessibilityLabel:title];
     picker.target = self;
     picker.action = @selector(changeEventClosingMode:);
-    NSMutableArray *rows = [NSMutableArray arrayWithObject:SettingsRow(title, nil, @[picker, toggle])];
+    NSString *help = ipChange ? nil :
+        L(@"При закрытии крышки настройка срабатывает, если компьютер уходит в сон. Приложение может не успеть закрыться до сна.");
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:SettingsRow(title, nil, @[picker, toggle], help)];
     if (mode == AppCloseIndividual) {
         NSString *problem = nil;
         NSArray<NSString *> *apps = ReadApps(&problem);
@@ -1923,9 +1943,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     connection.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
     NSTextField *closing = [NSTextField labelWithString:L(@"Закрытие приложений")];
     closing.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    NSTextField *sleepDetail = [NSTextField wrappingLabelWithString:L(@"При закрытии крышки настройка срабатывает, если компьютер уходит в сон. Приложение может не успеть закрыться до сна.")];
-    sleepDetail.preferredMaxLayoutWidth = 460;
-    sleepDetail.textColor = NSColor.secondaryLabelColor;
+    NSStackView *closingHeading = [NSStackView stackViewWithViews:@[closing, SettingsHelpIcon(CloseModeHelp())]];
+    closingHeading.spacing = 6;
     SMAppServiceStatus status = SMAppService.mainAppService.status;
     NSString *loginTitle = L(@"Запускать при входе");
     AccentSwitch *login = SettingsSwitch(loginTitle, status == SMAppServiceStatusEnabled, self, @selector(toggleLogin));
@@ -1942,10 +1961,9 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         [self connectionToggle:L(@"Показывать IPv4") key:ShowIPv4Key],
         [self connectionToggle:L(@"Показывать IPv6") key:ShowIPv6Key],
         [self connectionToggle:L(@"Показывать страну") key:ShowCountryKey]
-    ]), closing]];
+    ]), closingHeading]];
     [controls addObjectsFromArray:[self closingControlsForIPChange:YES]];
     [controls addObjectsFromArray:[self closingControlsForIPChange:NO]];
-    [controls addObjectsFromArray:@[CloseModeDescription(), sleepDetail]];
     [controls addObject:[NSButton buttonWithTitle:L(@"Открыть конфигурационный файл…")
         target:self action:@selector(editConfig)]];
     return controls;
@@ -1994,7 +2012,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     text.textContainerInset = NSMakeSize(6, 6);
     [log.heightAnchor constraintEqualToConstant:275].active = YES;
     self.journalView = text;
-    return @[SettingsGroup(@[SettingsRow(title, nil, @[mask])]), description, log,
+    return @[SettingsGroup(@[SettingsRow(title, nil, @[mask],
+        L(@"Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки."))]), description, log,
         [NSButton buttonWithTitle:L(@"Скопировать диагностику") target:self action:@selector(copyDiagnostics)]];
 }
 

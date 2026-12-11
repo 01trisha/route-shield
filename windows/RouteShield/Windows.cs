@@ -62,11 +62,13 @@ internal abstract class ShieldWindow : Form
         return picker;
     }
 
+    protected string CloseModeHelp() => T(
+        "Emergency closing ends connections sooner but can discard unsaved changes. Safe closing lets the app save changes, but it may wait for input or stay open.",
+        "Экстренное быстрее разрывает соединения, но может потерять несохранённые данные. Безопасное даёт приложению сохранить изменения, но оно может ждать ответа или остаться открытым.");
+
     protected Label CloseModeDescription()
     {
-        var label = Caption(T(
-            "Emergency closing ends connections sooner but can discard unsaved changes. Safe closing lets the app save changes, but it may wait for input or stay open.",
-            "Экстренное быстрее разрывает соединения, но может потерять несохранённые данные. Безопасное даёт приложению сохранить изменения, но оно может ждать ответа или остаться открытым."));
+        var label = Caption(CloseModeHelp());
         label.MaximumSize = new Size(410, 0);
         label.ForeColor = SystemColors.GrayText;
         return label;
@@ -214,6 +216,7 @@ internal sealed class SettingsWindow : ShieldWindow
     private readonly ComboBox language, details, mode, sleepMode;
     private readonly Button updateButton;
     private readonly SettingsToggle mask;
+    private readonly ToolTip helpTips = new() { AutoPopDelay = 20000, ShowAlways = true };
     private readonly Dictionary<Guid, AppClosingRule> ipRules;
     private readonly Dictionary<Guid, AppClosingRule> sleepRules;
     internal (Dictionary<Guid, AppClosingRule>, Dictionary<Guid, AppClosingRule>, bool) ExtraChoice =>
@@ -242,6 +245,7 @@ internal sealed class SettingsWindow : ShieldWindow
         Func<Task> update, Action<string> open, Action<string> error, Diagnostics? diagnostics = null) : base(settings, artwork)
     {
         Text = T("Route Shield Settings", "Настройки Route Shield");
+        Disposed += (_, _) => helpTips.Dispose();
         ClientSize = new Size(595, 635);
         MinimumSize = new Size(505, 400);
         var general = AddTab(T("General", "Основные"));
@@ -277,20 +281,17 @@ internal sealed class SettingsWindow : ShieldWindow
         sleepMode = Picker(modes, (int)settings.SleepClosingMode);
         var closing = Caption(T("Closing apps", "Закрытие приложений"));
         closing.Font = new Font(Font, FontStyle.Bold);
-        general.Controls.Add(closing);
+        general.Controls.Add(WithHelp(closing, CloseModeHelp()));
         AddClosingCard(close, mode, ipRules);
-        AddClosingCard(sleep, sleepMode, sleepRules);
-        var sleepDetail = Caption(T("Closing the lid triggers this setting when the computer goes to sleep. Apps may need more time than the system allows.",
+        AddClosingCard(sleep, sleepMode, sleepRules, T(
+            "Closing the lid triggers this setting when the computer goes to sleep. Apps may need more time than the system allows.",
             "При закрытии крышки настройка срабатывает, если компьютер уходит в сон. Приложение может не успеть закрыться до сна."));
-        sleepDetail.MaximumSize = new Size(420, 0);
-        sleepDetail.ForeColor = SystemColors.GrayText;
-        general.Controls.AddRange([CloseModeDescription(), sleepDetail]);
 
-        void AddClosingCard(CheckBox toggle, ComboBox picker, Dictionary<Guid, AppClosingRule> rules)
+        void AddClosingCard(CheckBox toggle, ComboBox picker, Dictionary<Guid, AppClosingRule> rules, string? help = null)
         {
             picker.Width = 175;
             picker.AccessibleName = toggle.AccessibleName;
-            List<Control> rows = [Row(toggle.AccessibleName!, toggle, picker)];
+            List<Control> rows = [Row(toggle.AccessibleName!, toggle, picker, help: help)];
             foreach (var app in settings.Apps)
             {
                 var rule = rules.GetValueOrDefault(app.Id) ?? new();
@@ -348,7 +349,9 @@ internal sealed class SettingsWindow : ShieldWindow
         var journalHelp = Caption(T("Last 150 entries from this session. The log omits IP addresses and file paths.",
             "Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются."));
         journalHelp.MaximumSize = new Size(420, 0);
-        diagnosticsTab.Controls.AddRange([Card(diagnosticsTab, [Row(maskTitle, mask)]), journalHelp, journal,
+        var maskHelp = T("Hides addresses in the menu and the prelaunch check. IP change notifications use their own settings.",
+            "Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки.");
+        diagnosticsTab.Controls.AddRange([Card(diagnosticsTab, [Row(maskTitle, mask, help: maskHelp)]), journalHelp, journal,
             Button(T("Copy Diagnostics", "Скопировать диагностику"), (_, _) =>
             {
                 if (diagnostics?.Text is { Length: > 0 } text) Clipboard.SetText(text);
@@ -428,7 +431,46 @@ internal sealed class SettingsWindow : ShieldWindow
         return card;
     }
 
-    private Control Row(string title, Control? toggle = null, Control? picker = null, Control? icon = null)
+    private Control WithHelp(Label label, string help)
+    {
+        var mark = new HelpMark
+        {
+            AccessibleName = help,
+            AccessibleRole = AccessibleRole.Graphic,
+            Margin = new Padding(3, 0, 0, 0),
+            Anchor = AnchorStyles.Left
+        };
+        helpTips.SetToolTip(mark, help);
+        var pair = new TableLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2,
+            RowCount = 1, Margin = label.Margin, Anchor = AnchorStyles.Left
+        };
+        label.Margin = Padding.Empty;
+        label.Anchor = AnchorStyles.Left;
+        label.AutoSize = true;
+        pair.Controls.Add(label, 0, 0);
+        pair.Controls.Add(mark, 1, 0);
+        return pair;
+    }
+
+    private sealed class HelpMark : Control
+    {
+        protected override Size DefaultSize => new(16, 16);
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            paint.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            var bounds = Rectangle.Inflate(ClientRectangle, -2, -2);
+            using var outline = new Pen(SystemColors.GrayText);
+            paint.Graphics.DrawEllipse(outline, bounds);
+            TextRenderer.DrawText(paint.Graphics, "!", SystemFonts.MenuFont ?? Font, ClientRectangle,
+                SystemColors.GrayText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPadding);
+        }
+    }
+
+    private Control Row(string title, Control? toggle = null, Control? picker = null, Control? icon = null, string? help = null)
     {
         Color background = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(236, 239, 244);
         var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -441,7 +483,7 @@ internal sealed class SettingsWindow : ShieldWindow
         if (icon is not null) { icon.Anchor = AnchorStyles.Left; row.Controls.Add(icon, 0, 0); }
         var label = new Label { Text = title, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
             MinimumSize = new Size(28, 26) };
-        row.Controls.Add(label, 1, 0);
+        row.Controls.Add(help is null ? label : WithHelp(label, help), 1, 0);
         if (picker is not null) { picker.Anchor = AnchorStyles.Right; row.Controls.Add(picker, 2, 0); }
         if (toggle is not null) { toggle.Anchor = AnchorStyles.Right; toggle.BackColor = background; row.Controls.Add(toggle, 3, 0); }
         return row;

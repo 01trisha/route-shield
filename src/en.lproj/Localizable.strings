@@ -158,3 +158,4 @@
 "Подтверждена смена IP" = "IP change confirmed";
 "Результат закрытия приложений" = "App closing results";
 "Открыть приложения (%lu)?" = "Open apps (%lu)?";
+"Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки." = "Hides addresses in the menu and the prelaunch check. IP change notifications use their own settings.";
