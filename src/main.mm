@@ -978,8 +978,73 @@ static NSView *SettingsGroup(NSArray<NSView *> *rows) {
     return card;
 }
 
-static NSSwitch *SettingsSwitch(NSString *title, BOOL on, id target, SEL action) {
-    NSSwitch *toggle = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+// Keep the checked state visible when the settings window loses focus.
+@interface AccentSwitch : NSButton
+@end
+
+@implementation AccentSwitch
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        [self setButtonType:NSButtonTypeSwitch];
+        self.title = @"";
+        self.bordered = NO;
+        self.focusRingType = NSFocusRingTypeExterior;
+    }
+    return self;
+}
+
+- (NSSize)intrinsicContentSize {
+    return NSMakeSize(54, 24);
+}
+
+- (NSRect)trackRect {
+    NSSize size = self.intrinsicContentSize;
+    return NSMakeRect(NSMidX(self.bounds) - size.width / 2, NSMidY(self.bounds) - size.height / 2,
+        size.width, size.height);
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect track = [self trackRect];
+    BOOL on = self.state == NSControlStateValueOn;
+    NSColor *fill = NSColor.tertiaryLabelColor;
+    if (on && self.enabled) {
+        NSColor *accent = [NSColor.controlAccentColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        fill = accent.saturationComponent > 0.1 ? accent : NSColor.systemBlueColor;
+    }
+    [fill setFill];
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:track xRadius:12 yRadius:12];
+    [outline fill];
+    [NSColor.separatorColor setStroke];
+    [outline stroke];
+
+    CGFloat inset = 3;
+    CGFloat diameter = NSHeight(track) - 2 * inset;
+    CGFloat x = on ? NSMaxX(track) - inset - diameter : NSMinX(track) + inset;
+    [(self.enabled ? NSColor.whiteColor : [NSColor.whiteColor colorWithAlphaComponent:0.6]) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x, NSMinY(track) + inset, diameter, diameter)] fill];
+}
+
+- (BOOL)sendAction:(SEL)action to:(id)target {
+    [self setNeedsDisplay:YES];
+    return [super sendAction:action to:target];
+}
+
+- (NSRect)focusRingMaskBounds {
+    return [self trackRect];
+}
+
+- (void)drawFocusRingMask {
+    [NSColor.blackColor setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:[self trackRect] xRadius:12 yRadius:12] fill];
+}
+
+@end
+
+static AccentSwitch *SettingsSwitch(NSString *title, BOOL on, id target, SEL action) {
+    AccentSwitch *toggle = [[AccentSwitch alloc] initWithFrame:NSZeroRect];
     toggle.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     toggle.target = target;
     toggle.action = action;
@@ -987,7 +1052,7 @@ static NSSwitch *SettingsSwitch(NSString *title, BOOL on, id target, SEL action)
     return toggle;
 }
 
-@interface ClosingRuleSwitch : NSSwitch
+@interface ClosingRuleSwitch : AccentSwitch
 @property (copy) NSString *appID;
 @property BOOL ipChange;
 @end
@@ -1789,7 +1854,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 }
 
 - (NSView *)connectionToggle:(NSString *)title key:(NSString *)key {
-    NSSwitch *toggle = SettingsSwitch(title, ShowsConnectionField(key), self, @selector(changeConnectionField:));
+    AccentSwitch *toggle = SettingsSwitch(title, ShowsConnectionField(key), self, @selector(changeConnectionField:));
     toggle.identifier = key;
     return SettingsRow(title, nil, @[toggle]);
 }
@@ -1798,7 +1863,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
     NSString *title = ipChange ? L(@"При смене IP") : L(@"При уходе в сон");
     BOOL enabled = [settings boolForKey:ipChange ? ForceCloseOnIPChangeKey : CloseOnSleepKey];
-    NSSwitch *toggle = SettingsSwitch(title, enabled, self,
+    AccentSwitch *toggle = SettingsSwitch(title, enabled, self,
         ipChange ? @selector(toggleForceClose) : @selector(toggleCloseOnSleep:));
     ClosingRulePicker *picker = [[ClosingRulePicker alloc] initWithFrame:NSZeroRect pullsDown:NO];
     picker.ipChange = ipChange;
@@ -1863,7 +1928,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     sleepDetail.textColor = NSColor.secondaryLabelColor;
     SMAppServiceStatus status = SMAppService.mainAppService.status;
     NSString *loginTitle = L(@"Запускать при входе");
-    NSSwitch *login = SettingsSwitch(loginTitle, status == SMAppServiceStatusEnabled, self, @selector(toggleLogin));
+    AccentSwitch *login = SettingsSwitch(loginTitle, status == SMAppServiceStatusEnabled, self, @selector(toggleLogin));
     NSTextField *startup = [NSTextField labelWithString:L(@"Автозапуск")];
     startup.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
     NSMutableArray<NSView *> *controls = [@[updates, [self languageRow], startup,
@@ -1903,7 +1968,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
     BOOL enabled = [settings boolForKey:NotifyIPChangesKey];
     NSString *notifyTitle = L(@"Уведомлять при смене IP");
-    NSSwitch *notify = SettingsSwitch(notifyTitle, enabled, self, @selector(toggleIPNotifications));
+    AccentSwitch *notify = SettingsSwitch(notifyTitle, enabled, self, @selector(toggleIPNotifications));
     notify.enabled = !self.requestingNotifications;
     NSStackView *details = [self notificationDetailsRowWithSelection:[settings integerForKey:NotificationDetailsKey]
         action:@selector(changeNotificationDetails:)];
@@ -1915,7 +1980,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 
 - (NSArray<NSView *> *)diagnosticsControls {
     NSString *title = L(@"Скрывать IP-адреса на экране");
-    NSSwitch *mask = SettingsSwitch(title, [InterfacePreferences() boolForKey:MaskAddressesKey],
+    AccentSwitch *mask = SettingsSwitch(title, [InterfacePreferences() boolForKey:MaskAddressesKey],
         self, @selector(toggleAddressMask:));
     NSTextField *description = [NSTextField wrappingLabelWithString:
         L(@"Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются.")];
@@ -1939,7 +2004,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [clipboard setString:self.journal.text ?: @"" forType:NSPasteboardTypeString];
 }
 
-- (void)toggleAddressMask:(NSSwitch *)sender {
+- (void)toggleAddressMask:(AccentSwitch *)sender {
     [InterfacePreferences() setBool:sender.state == NSControlStateValueOn forKey:MaskAddressesKey];
     if (self.prompt) [self refreshIPs];
 }
@@ -2127,7 +2192,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     }];
 }
 
-- (void)changeConnectionField:(NSSwitch *)sender {
+- (void)changeConnectionField:(AccentSwitch *)sender {
     [InterfacePreferences() setBool:sender.state == NSControlStateValueOn forKey:sender.identifier];
     if (self.prompt) [self refreshIPs];
 }
@@ -2452,7 +2517,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [self refreshSettings];
 }
 
-- (void)toggleCloseOnSleep:(NSSwitch *)sender {
+- (void)toggleCloseOnSleep:(AccentSwitch *)sender {
     [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:CloseOnSleepKey];
 }
 
