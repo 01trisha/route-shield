@@ -3,15 +3,15 @@
   <h1>Route Shield</h1>
   <p>See your public IP, get notified when it changes, and choose which apps to close.</p>
   <p><a href="README.md">Русский</a> · <strong>English</strong></p>
-  <p><a href="https://github.com/01trisha/route-shield/releases/latest">Download for macOS</a> · <a href="https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.0-beta.1">Windows (beta)</a> · <a href="#installation">Installation</a></p>
+  <p><a href="https://github.com/01trisha/route-shield/releases/latest">Download for macOS</a> · <a href="https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.1-beta.1">Windows (beta)</a> · <a href="#installation">Installation</a></p>
 </div>
 
 ## What it does
 
-- **Shows your connection.** See your public IPv4 and IPv6 addresses and their countries in the macOS menu bar or Windows system tray.
+- **Shows your connection.** See your public IPv4 and IPv6 addresses and their countries in the macOS menu bar or Windows system tray. The menu also shows the last IP change and which apps are running.
 - **Checks your IP before launch.** Open an app from Route Shield or one of its shortcuts to review the connection first.
 - **Notifies you when your IP changes.** Choose to see the new address, its country, or both.
-- **Closes selected apps.** Set separate rules for IP changes and sleep. Safe closing gives apps a chance to save their work, while emergency closing ends processes faster. Closing works even for apps launched directly.
+- **Closes selected apps.** Set separate rules for IP changes and sleep, with per-app options. Safe closing gives apps a chance to save their work, while emergency closing ends processes faster. Closing works even for apps launched directly.
 
 ## What it looks like
 
@@ -21,8 +21,8 @@
     <th width="50%">Settings</th>
   </tr>
   <tr>
-    <td align="center"><img src="assets/screenshots/en-menu.png" width="242" alt="Route Shield menu with test IP addresses and the app list"></td>
-    <td align="center"><img src="assets/screenshots/en-settings.png" width="376" alt="Startup, IP display and app closing settings"></td>
+    <td align="center"><img src="assets/screenshots/en-menu.png" width="242" alt="Route Shield menu with test IP addresses and app status indicators"></td>
+    <td align="center"><img src="assets/screenshots/en-settings.png" width="376" alt="Version 2.1.1 settings with cards for updates, language, startup and app closing"></td>
   </tr>
   <tr>
     <th>Adding apps</th>
@@ -34,7 +34,7 @@
   </tr>
 </table>
 
-Screenshots show Route Shield 2.0 on macOS with test addresses and a demo app list.
+Screenshots show Route Shield 2.1.1 on macOS with test addresses and a demo app list.
 
 ## How it works
 
@@ -70,7 +70,7 @@ cd route-shield
 
 ### Windows
 
-1. Download the `*-Setup.exe` installer or the ZIP from **Assets** in the [Windows beta release](https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.0-beta.1).
+1. Download the `*-Setup.exe` installer or the ZIP from **Assets** in the [Windows beta release](https://github.com/01trisha/route-shield/releases/tag/windows-v2.1.1-beta.1).
 2. Run the installer or extract the entire ZIP and open `RouteShield.exe`. .NET is included. The icon appears in the notification area near the clock.
 
 ## Supported platforms
