@@ -25,7 +25,7 @@ cp "$project_dir/RELEASE_NOTES.md" "$app/Contents/Resources/RELEASE_NOTES.md"
 
 xcrun clang++ -std=c++17 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=13.0 \
     "${arch_args[@]+"${arch_args[@]}"}" \
-    -framework AppKit -framework ImageIO -framework Network -framework ServiceManagement \
+    -framework AppKit -framework QuartzCore -framework ImageIO -framework Network -framework ServiceManagement \
     -framework SystemConfiguration -framework UserNotifications -framework UniformTypeIdentifiers \
     "$project_dir/src/main.mm" -o "$app/Contents/MacOS/VPNGuard"
 /usr/bin/codesign --force --sign - "$app"

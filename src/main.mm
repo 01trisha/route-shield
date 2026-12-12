@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <Network/Network.h>
+#import <QuartzCore/QuartzCore.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #import <UserNotifications/UserNotifications.h>
@@ -882,6 +883,7 @@ static NSTabViewItem *SettingsTab(NSString *identifier, NSString *title, NSArray
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     scroll.hasVerticalScroller = YES;
     scroll.autohidesScrollers = YES;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
     scroll.drawsBackground = NO;
     SettingsDocument *document = [[SettingsDocument alloc] initWithFrame:NSZeroRect];
     document.translatesAutoresizingMaskIntoConstraints = NO;
@@ -930,20 +932,41 @@ static NSPopUpButton *CloseModePicker(BOOL safe, id target, SEL action, NSString
     return mode;
 }
 
-static NSImageView *SettingsHelpIcon(NSString *help) {
-    NSImage *image = [NSImage imageWithSystemSymbolName:@"exclamationmark.circle" accessibilityDescription:nil];
-    NSImageView *view = [NSImageView imageViewWithImage:image];
-    view.imageScaling = NSImageScaleProportionallyUpOrDown;
-    view.contentTintColor = NSColor.secondaryLabelColor;
+@interface SettingsHelpView : NSView
+@end
+@implementation SettingsHelpView
+- (NSView *)hitTest:(NSPoint)point {
+    // The entire padded view owns the tooltip, including the space inside the symbol.
+    return [super hitTest:point] ? self : nil;
+}
+@end
+
+static NSView *SettingsHelpIcon(NSString *help) {
+    SettingsHelpView *view = [[SettingsHelpView alloc] initWithFrame:NSZeroRect];
     view.toolTip = help;
     [view setAccessibilityElement:YES];
     [view setAccessibilityLabel:help];
-    [view.widthAnchor constraintEqualToConstant:15].active = YES;
-    [view.heightAnchor constraintEqualToConstant:15].active = YES;
+    [view.widthAnchor constraintEqualToConstant:24].active = YES;
+    [view.heightAnchor constraintEqualToConstant:24].active = YES;
+
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:@"exclamationmark.circle" accessibilityDescription:nil];
+    NSImageView *icon = [NSImageView imageViewWithImage:symbol];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    icon.contentTintColor = NSColor.secondaryLabelColor;
+    [icon setAccessibilityElement:NO];
+    [view addSubview:icon];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],
+        [icon.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
+        [icon.widthAnchor constraintEqualToConstant:15],
+        [icon.heightAnchor constraintEqualToConstant:15]
+    ]];
     return view;
 }
 
-static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *controls, NSString *help = nil) {
+static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *controls,
+                           NSString *help = nil, NSArray<NSString *> *subtitles = nil) {
     NSTextField *label = [NSTextField labelWithString:title];
     label.font = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightSemibold];
     label.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -957,7 +980,26 @@ static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *co
         [image.heightAnchor constraintEqualToConstant:18].active = YES;
         [views addObject:image];
     }
-    [views addObject:label];
+    NSView *heading = label;
+    if (subtitles.count) {
+        NSMutableArray<NSView *> *lines = [NSMutableArray arrayWithObject:label];
+        for (NSString *subtitle in subtitles) {
+            NSTextField *secondary = [NSTextField labelWithString:subtitle];
+            secondary.textColor = NSColor.secondaryLabelColor;
+            secondary.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+            secondary.lineBreakMode = NSLineBreakByTruncatingTail;
+            secondary.toolTip = subtitle;
+            [secondary setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [lines addObject:secondary];
+        }
+        NSStackView *text = [NSStackView stackViewWithViews:lines];
+        text.orientation = NSUserInterfaceLayoutOrientationVertical;
+        text.alignment = NSLayoutAttributeLeading;
+        text.spacing = 3;
+        heading = text;
+    }
+    [views addObject:heading];
     if (help) [views addObject:SettingsHelpIcon(help)];
     if (controls.count) {
         NSView *spacer = [[NSView alloc] initWithFrame:NSZeroRect];
@@ -971,6 +1013,7 @@ static NSView *SettingsRow(NSString *title, NSImage *icon, NSArray<NSView *> *co
     NSStackView *row = [NSStackView stackViewWithViews:views];
     row.edgeInsets = NSEdgeInsetsMake(9, 12, 9, 12);
     row.spacing = 10;
+    if (help) [row setCustomSpacing:3 afterView:heading];
     if (controls.count) {
         NSView *last = controls.lastObject;
         [last.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-12].active = YES;
@@ -1014,7 +1057,7 @@ static NSView *SettingsGroup(NSArray<NSView *> *rows) {
 }
 
 - (NSSize)intrinsicContentSize {
-    return NSMakeSize(54, 24);
+    return NSMakeSize(38, 22);
 }
 
 - (NSRect)trackRect {
@@ -1033,7 +1076,8 @@ static NSView *SettingsGroup(NSArray<NSView *> *rows) {
         fill = accent.saturationComponent > 0.1 ? accent : NSColor.systemBlueColor;
     }
     [fill setFill];
-    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:track xRadius:12 yRadius:12];
+    CGFloat radius = NSHeight(track) / 2;
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:track xRadius:radius yRadius:radius];
     [outline fill];
     [NSColor.separatorColor setStroke];
     [outline stroke];
@@ -1056,7 +1100,9 @@ static NSView *SettingsGroup(NSArray<NSView *> *rows) {
 
 - (void)drawFocusRingMask {
     [NSColor.blackColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:[self trackRect] xRadius:12 yRadius:12] fill];
+    NSRect track = [self trackRect];
+    CGFloat radius = NSHeight(track) / 2;
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:radius yRadius:radius] fill];
 }
 
 @end
@@ -1355,6 +1401,67 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 
 @end
 
+@interface AppStatusMenuRow : NSView
+@property (strong) NSImage *appIcon;
+@property (copy) NSString *appTitle;
+@property BOOL running;
+- (NSRect)activityRect;
+@end
+
+@implementation AppStatusMenuRow
+
+- (NSRect)activityRect {
+    return NSMakeRect(NSMaxX(self.bounds) - 19, NSMidY(self.bounds) - 4, 8, 8);
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSMenuItem *item = self.enclosingMenuItem;
+    BOOL highlighted = item.enabled && item.highlighted;
+    if (highlighted) {
+        [NSColor.selectedContentBackgroundColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 4, 0) xRadius:6 yRadius:6] fill];
+    }
+    if (self.appIcon) {
+        [self.appIcon drawInRect:NSMakeRect(16, NSMidY(self.bounds) - 7, 14, 14)
+            fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1
+            respectFlipped:YES hints:nil];
+    }
+    NSFont *font = [NSFont menuFontOfSize:0];
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSColor *color = highlighted ? NSColor.alternateSelectedControlTextColor :
+        item.enabled ? NSColor.labelColor : NSColor.disabledControlTextColor;
+    NSDictionary *attributes = @{NSFontAttributeName:font, NSForegroundColorAttributeName:color,
+        NSParagraphStyleAttributeName:style};
+    CGFloat height = ceil([self.appTitle sizeWithAttributes:attributes].height);
+    // AppKit places the text baseline below the visual center of the menu font's line box.
+    CGFloat textY = floor(NSMidY(self.bounds) - height / 2 + 3);
+    [self.appTitle drawWithRect:NSMakeRect(37, textY,
+        MAX(0, NSMinX([self activityRect]) - 45), height) options:NSStringDrawingTruncatesLastVisibleLine
+        attributes:attributes];
+    [(self.running ? NSColor.systemGreenColor : NSColor.systemRedColor) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:[self activityRect]] fill];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+}
+
+- (BOOL)accessibilityPerformPress {
+    NSMenuItem *item = self.enclosingMenuItem;
+    if (!item.enabled || !item.action) return NO;
+    [item.menu cancelTracking];
+    return [NSApp sendAction:item.action to:item.target from:item];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds))
+        [self accessibilityPerformPress];
+}
+
+@end
+
 @interface GuardApp : NSObject <NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, NSDraggingDestination,
     NSCollectionViewDataSource, UNUserNotificationCenterDelegate, NSTabViewDelegate>
 @property (copy) NSString *shortcutTarget;
@@ -1394,7 +1501,9 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 @property (strong) NSTimer *updateCheckTimer;
 @property (strong) NSTimer *updateNoticeTimer;
 @property (strong) IPMonitor *ipMonitor;
-@property (copy) NSString *lastIPEvent;
+@property (strong) NSDate *lastIPChange;
+@property (weak) NSMenuItem *ipChangeItem;
+@property (weak) NSMenuItem *highlightedAppItem;
 @property (strong) NetworkDetails *networkDetails;
 @property (strong) EventJournal *journal;
 @property (weak) NSTextView *journalView;
@@ -1487,7 +1596,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     self.statusItem.menu = [[NSMenu alloc] initWithTitle:GuardName];
     self.statusItem.menu.delegate = self;
     self.statusItem.menu.autoenablesItems = NO;
-    self.statusItem.menu.showsStateColumn = YES;
+    self.statusItem.menu.showsStateColumn = NO;
     __weak GuardApp *weakSelf = self;
     self.sleepObserver = [NSWorkspace.sharedWorkspace.notificationCenter
         addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue
@@ -1520,10 +1629,26 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [self.detailsMenu itemAtIndex:2].title = [details lineForFamily:AF_INET6];
 }
 
+- (NSString *)ipChangeTitle {
+    if (!self.lastIPChange) return L(@"Смена IP: не обнаружена");
+    NSString *time = [NSDateFormatter localizedStringFromDate:self.lastIPChange
+        dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle];
+    return [NSString stringWithFormat:L(@"Смена IP: %@"), time];
+}
+
+- (void)menu:(NSMenu *)menu willHighlightItem:(NSMenuItem *)item {
+    if (menu != self.statusItem.menu) return;
+    [self.highlightedAppItem.view setNeedsDisplay:YES];
+    [item.view setNeedsDisplay:YES];
+    self.highlightedAppItem = item;
+}
+
 - (void)menuDidClose:(NSMenu *)menu {
     if (menu != self.statusItem.menu) return;
     if (self.reopenItem.representedObject == self.reopenApps) self.reopenApps = nil;
     self.reopenItem = nil;
+    self.ipChangeItem = nil;
+    self.highlightedAppItem = nil;
     self.displayMenuResult = nil;
 }
 
@@ -1550,6 +1675,7 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         country4Item.indentationLevel = 1;
         country6Item.indentationLevel = 1;
     }
+    self.ipChangeItem = [self addItem:[self ipChangeTitle] action:nullptr toMenu:menu];
     NSMenuItem *detailsItem = [self addItem:L(@"Подробнее о сети") action:nullptr toMenu:menu];
     NSMenu *details = [[NSMenu alloc] initWithTitle:detailsItem.title];
     details.autoenablesItems = NO;
@@ -1559,11 +1685,6 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     self.detailsMenu = details;
     [self updateNetworkDetails];
 
-    NSMenuItem *monitorItem = nil;
-    if (self.ipMonitor) {
-        monitorItem = [self addItem:self.lastIPEvent ?: L(@"Мониторинг включён · смена IP ещё не обнаружена")
-            action:nullptr toMenu:menu];
-    }
     if (self.reopenApps.count) {
         NSMenuItem *reopen = [self addItem:L(@"Открыть закрытые приложения…")
             action:@selector(reopenClosedApps:) toMenu:menu];
@@ -1574,7 +1695,6 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     void (^display)(NSString *, NSString *) = ^(NSString *ipv4, NSString *ipv6) {
         ipv4Item.title = [@"IPv4   " stringByAppendingString:DisplayedAddress(ipv4, AF_INET)];
         ipv6Item.title = [@"IPv6   " stringByAppendingString:DisplayedAddress(ipv6, AF_INET6)];
-        monitorItem.title = weakSelf.lastIPEvent ?: L(@"Мониторинг включён · смена IP ещё не обнаружена");
         if (country4Item.menu) {
             CheckCountries(ipv4, ipv6, ^(NSString *code4, NSString *code6) {
                 country4Item.title = [@"IPv4: " stringByAppendingString:CountryName(code4)];
@@ -1626,18 +1746,19 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
         BOOL active = [running containsObject:identifier];
         NSString *state = active ? L(@"Запущено") : L(@"Не запущено");
         item.toolTip = state;
-        item.state = NSControlStateValueOn;
-        item.onStateImage = [NSImage imageWithSize:NSMakeSize(10, 10) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-            [(active ? NSColor.systemGreenColor : NSColor.systemRedColor) setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect, 1, 1)] fill];
-            return YES;
-        }];
-        [item setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@", title, state]];
-        if (url) {
-            NSImage *icon = [[NSWorkspace.sharedWorkspace iconForFile:url.path] copy];
-            icon.size = NSMakeSize(14, 14);
-            item.image = icon;
-        }
+        CGFloat titleWidth = [title sizeWithAttributes:@{NSFontAttributeName:[NSFont menuFontOfSize:0]}].width;
+        AppStatusMenuRow *row = [[AppStatusMenuRow alloc] initWithFrame:NSMakeRect(0, 0,
+            MAX(165, MIN(315, ceil(titleWidth) + 65)), 24)];
+        row.autoresizingMask = NSViewWidthSizable;
+        row.appTitle = title;
+        row.appIcon = url ? [NSWorkspace.sharedWorkspace iconForFile:url.path] : nil;
+        row.running = active;
+        row.toolTip = [NSString stringWithFormat:@"%@ · %@", title, state];
+        [row setAccessibilityElement:YES];
+        [row setAccessibilityRole:NSAccessibilityMenuItemRole];
+        [row setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@", title, state]];
+        [row setAccessibilityEnabled:item.enabled];
+        item.view = row;
     }
 
     [menu addItem:NSMenuItem.separatorItem];
@@ -1675,13 +1796,18 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     }
 }
 
-- (NSStackView *)languageRow {
+- (NSPopUpButton *)languagePicker {
     NSPopUpButton *languages = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     [languages addItemsWithTitles:@[@"Русский", @"English"]];
     [languages selectItemAtIndex:UsesEnglish() ? 1 : 0];
     languages.target = self;
     languages.action = @selector(changeLanguage:);
     [languages setAccessibilityLabel:L(@"Язык интерфейса")];
+    return languages;
+}
+
+- (NSStackView *)languageRow {
+    NSPopUpButton *languages = [self languagePicker];
     NSStackView *row = [NSStackView stackViewWithViews:
         @[[NSTextField labelWithString:L(@"Язык интерфейса")], languages]];
     row.spacing = 12;
@@ -1928,17 +2054,20 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 - (NSArray<NSView *> *)generalControls {
     BOOL waitingForUpdate = self.checkingForUpdate && self.updateResultRequested;
     NSString *tag = AvailableUpdateTag();
-    NSString *title = tag ? [NSString stringWithFormat:L(@"Скачать обновление %@…"), ReleaseVersion(tag)] :
-        waitingForUpdate ? L(@"Проверяю обновления…") : L(@"Проверить обновления…");
+    NSString *title = tag ? L(@"Установить…") : waitingForUpdate ? L(@"Проверяю…") : L(@"Проверить");
     NSButton *checkUpdates = [NSButton buttonWithTitle:title target:self
         action:tag ? @selector(openAvailableUpdate) : @selector(checkForUpdates)];
     checkUpdates.enabled = tag != nil || !waitingForUpdate;
-    if (tag) checkUpdates.bezelColor = NSColor.controlAccentColor;
+    if (tag) {
+        checkUpdates.bezelColor = NSColor.controlAccentColor;
+        checkUpdates.toolTip = L(@"Открыть страницу релиза");
+    }
     self.updateButton = checkUpdates;
-    NSTextField *version = [NSTextField labelWithString:[NSString stringWithFormat:L(@"Версия %@"), CurrentAppVersion()]];
-    version.textColor = NSColor.secondaryLabelColor;
-    NSStackView *updates = [NSStackView stackViewWithViews:@[checkUpdates, version]];
-    updates.spacing = 12;
+    NSMutableArray<NSString *> *versions = [NSMutableArray arrayWithObject:
+        [NSString stringWithFormat:L(@"Версия %@"), CurrentAppVersion()]];
+    if (tag) [versions addObject:[NSString stringWithFormat:L(@"Доступна версия %@"), ReleaseVersion(tag)]];
+    NSView *updates = SettingsGroup(@[SettingsRow(L(@"Проверка обновлений"), nil, @[checkUpdates], nil, versions)]);
+    NSView *language = SettingsGroup(@[SettingsRow(L(@"Язык интерфейса"), nil, @[[self languagePicker]])]);
     NSTextField *connection = [NSTextField labelWithString:L(@"Информация о соединении")];
     connection.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
     NSTextField *closing = [NSTextField labelWithString:L(@"Закрытие приложений")];
@@ -1950,13 +2079,13 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     AccentSwitch *login = SettingsSwitch(loginTitle, status == SMAppServiceStatusEnabled, self, @selector(toggleLogin));
     NSTextField *startup = [NSTextField labelWithString:L(@"Автозапуск")];
     startup.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    NSMutableArray<NSView *> *controls = [@[updates, [self languageRow], startup,
-        SettingsGroup(@[SettingsRow(loginTitle, nil, @[login])])] mutableCopy];
+    NSMutableArray<NSView *> *startupRows = [NSMutableArray arrayWithObject:SettingsRow(loginTitle, nil, @[login])];
     if (status == SMAppServiceStatusRequiresApproval) {
         login.enabled = NO;
-        [controls addObject:[NSButton buttonWithTitle:L(@"Разрешить запуск при входе…")
-            target:self action:@selector(toggleLogin)]];
+        NSButton *approve = [NSButton buttonWithTitle:L(@"Разрешить…") target:self action:@selector(toggleLogin)];
+        [startupRows addObject:SettingsRow(L(@"Разрешение на автозапуск"), nil, @[approve])];
     }
+    NSMutableArray<NSView *> *controls = [@[updates, language, startup, SettingsGroup(startupRows)] mutableCopy];
     [controls addObjectsFromArray:@[connection, SettingsGroup(@[
         [self connectionToggle:L(@"Показывать IPv4") key:ShowIPv4Key],
         [self connectionToggle:L(@"Показывать IPv6") key:ShowIPv6Key],
@@ -1964,18 +2093,23 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     ]), closingHeading]];
     [controls addObjectsFromArray:[self closingControlsForIPChange:YES]];
     [controls addObjectsFromArray:[self closingControlsForIPChange:NO]];
-    [controls addObject:[NSButton buttonWithTitle:L(@"Открыть конфигурационный файл…")
-        target:self action:@selector(editConfig)]];
+    NSButton *config = [NSButton buttonWithTitle:L(@"Открыть…") target:self action:@selector(editConfig)];
+    [controls addObject:SettingsGroup(@[SettingsRow(L(@"Конфигурационный файл"), nil, @[config])])];
     return controls;
 }
 
-- (NSStackView *)notificationDetailsRowWithSelection:(NSInteger)selection action:(SEL)action {
+- (NSPopUpButton *)notificationDetailsPickerWithSelection:(NSInteger)selection action:(SEL)action {
     NSPopUpButton *details = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     [details addItemsWithTitles:@[L(@"IP-адрес"), L(@"Страна"), L(@"IP-адрес и страна")]];
     [details selectItemAtIndex:selection];
     details.target = self;
     details.action = action;
     [details setAccessibilityLabel:L(@"Содержимое уведомления")];
+    return details;
+}
+
+- (NSStackView *)notificationDetailsRowWithSelection:(NSInteger)selection action:(SEL)action {
+    NSPopUpButton *details = [self notificationDetailsPickerWithSelection:selection action:action];
     NSStackView *row = [NSStackView stackViewWithViews:
         @[[NSTextField labelWithString:L(@"Содержимое уведомления")], details]];
     row.spacing = 12;
@@ -1988,33 +2122,43 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     NSString *notifyTitle = L(@"Уведомлять при смене IP");
     AccentSwitch *notify = SettingsSwitch(notifyTitle, enabled, self, @selector(toggleIPNotifications));
     notify.enabled = !self.requestingNotifications;
-    NSStackView *details = [self notificationDetailsRowWithSelection:[settings integerForKey:NotificationDetailsKey]
+    NSPopUpButton *details = [self notificationDetailsPickerWithSelection:[settings integerForKey:NotificationDetailsKey]
         action:@selector(changeNotificationDetails:)];
-    NSButton *test = [NSButton buttonWithTitle:self.testingNotification ? L(@"Проверяю соединение…") : L(@"Проверить уведомление")
+    NSButton *test = [NSButton buttonWithTitle:self.testingNotification ? L(@"Проверяю…") : L(@"Проверить")
         target:self action:@selector(testIPNotification)];
     test.enabled = enabled && !self.testingNotification;
-    return @[SettingsGroup(@[SettingsRow(notifyTitle, nil, @[notify])]), details, test];
+    return @[SettingsGroup(@[
+        SettingsRow(notifyTitle, nil, @[notify]),
+        SettingsRow(L(@"Содержимое уведомления"), nil, @[details]),
+        SettingsRow(L(@"Проверка уведомлений"), nil, @[test])
+    ])];
 }
 
 - (NSArray<NSView *> *)diagnosticsControls {
     NSString *title = L(@"Скрывать IP-адреса на экране");
     AccentSwitch *mask = SettingsSwitch(title, [InterfacePreferences() boolForKey:MaskAddressesKey],
         self, @selector(toggleAddressMask:));
-    NSTextField *description = [NSTextField wrappingLabelWithString:
-        L(@"Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются.")];
-    description.preferredMaxLayoutWidth = 460;
-    description.textColor = NSColor.secondaryLabelColor;
+    NSString *description = L(@"Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются.");
     NSScrollView *log = [NSTextView scrollableTextView];
+    log.borderType = NSNoBorder;
+    log.scrollerStyle = NSScrollerStyleOverlay;
+    log.drawsBackground = NO;
     NSTextView *text = (NSTextView *)log.documentView;
     text.editable = NO;
+    text.drawsBackground = NO;
     text.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
     text.string = self.journal.text ?: @"";
-    text.textContainerInset = NSMakeSize(6, 6);
-    [log.heightAnchor constraintEqualToConstant:275].active = YES;
+    text.textContainerInset = NSMakeSize(12, 8);
+    [log.heightAnchor constraintEqualToConstant:248].active = YES;
     self.journalView = text;
+    NSView *journal = SettingsGroup(@[SettingsRow(L(@"Журнал событий"), nil, @[], description), log]);
+    journal.wantsLayer = YES;
+    journal.layer.cornerRadius = 10;
+    journal.layer.masksToBounds = YES;
+    NSButton *copy = [NSButton buttonWithTitle:L(@"Копировать") target:self action:@selector(copyDiagnostics)];
     return @[SettingsGroup(@[SettingsRow(title, nil, @[mask],
-        L(@"Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки."))]), description, log,
-        [NSButton buttonWithTitle:L(@"Скопировать диагностику") target:self action:@selector(copyDiagnostics)]];
+        L(@"Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки."))]), journal,
+        SettingsGroup(@[SettingsRow(L(@"Скопировать диагностику"), nil, @[copy])])];
 }
 
 - (void)copyDiagnostics {
@@ -2039,14 +2183,13 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [tabs addTabViewItem:SettingsTab(@"general", L(@"Основные"), [self generalControls])];
     [tabs addTabViewItem:SettingsTab(@"notifications", L(@"Уведомления"), [self notificationControls])];
     [tabs addTabViewItem:SettingsTab(@"diagnostics", L(@"Диагностика"), [self diagnosticsControls])];
-    NSButton *about = [NSButton buttonWithTitle:L(@"Репозиторий на GitHub") target:self action:@selector(openRepository)];
-    about.bordered = NO;
-    about.attributedTitle = [[NSAttributedString alloc] initWithString:about.title attributes:@{
-        NSFontAttributeName: about.font ?: [NSFont systemFontOfSize:NSFont.systemFontSize],
-        NSForegroundColorAttributeName: NSColor.linkColor,
-        NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle)
-    }];
-    [tabs addTabViewItem:SettingsTab(@"about", L(@"О нас"), @[[NSTextField labelWithString:GuardName], about])];
+    NSButton *about = [NSButton buttonWithTitle:L(@"Открыть…") target:self action:@selector(openRepository)];
+    NSArray<NSString *> *subtitle = @[[NSString stringWithFormat:L(@"Версия %@"), CurrentAppVersion()]];
+    NSView *aboutCard = SettingsGroup(@[
+        SettingsRow(GuardName, NSApp.applicationIconImage, @[], nil, subtitle),
+        SettingsRow(L(@"Репозиторий на GitHub"), nil, @[about])
+    ]);
+    [tabs addTabViewItem:SettingsTab(@"about", L(@"О нас"), @[aboutCard])];
     if (selected) [tabs selectTabViewItemWithIdentifier:selected];
     tabs.delegate = self;
     self.settingsTabs = tabs;
@@ -2222,7 +2365,6 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
 
 - (void)changeLanguage:(NSPopUpButton *)sender {
     [InterfacePreferences() setObject:sender.indexOfSelectedItem == 1 ? @"en" : @"ru" forKey:LanguageKey];
-    self.lastIPEvent = nil;
     [self.addPanel close];
     self.addPanel = nil;
     self.dropBox = nil;
@@ -2481,7 +2623,6 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     if (![settings boolForKey:NotifyIPChangesKey] && ![settings boolForKey:ForceCloseOnIPChangeKey]) {
         [self.ipMonitor stop];
         self.ipMonitor = nil;
-        self.lastIPEvent = nil;
     } else if (!self.ipMonitor) {
         __weak GuardApp *weakSelf = self;
         self.ipMonitor = [[IPMonitor alloc] initWithHandler:^IPChangeCompletion {
@@ -2656,9 +2797,8 @@ static void NetworkChanged(SCDynamicStoreRef store, CFArrayRef keys, void *info)
     [self.journal add:L(@"Подтверждена смена IP")];
     NSUInteger revision = ++self.closeEvent;
     self.reopenApps = nil;
-    NSString *time = [NSDateFormatter localizedStringFromDate:NSDate.date
-        dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle];
-    self.lastIPEvent = [L(@"Смена IP · ") stringByAppendingString:time];
+    self.lastIPChange = NSDate.date;
+    self.ipChangeItem.title = [self ipChangeTitle];
     BOOL notify = [settings boolForKey:NotifyIPChangesKey];
     dispatch_group_t event = dispatch_group_create();
     __block NSString *closeBody = nil;

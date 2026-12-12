@@ -174,12 +174,12 @@ internal sealed class TrayApplication : ApplicationContext
             foreach (string line in details.Split('\n')) AddMenuItem(new ToolStripMenuItem(line) { Enabled = false });
             AddMenuItem(new ToolStripSeparator());
         }
+        string change = lastChange is { } time ? time.ToString("T") : T("not detected", "не обнаружена");
+        AddMenuItem(new ToolStripMenuItem(T($"IP change: {change}", $"Смена IP: {change}")) { Enabled = false });
         detailsMenu = Item(T("Network Details", "Подробнее о сети"), () => { });
         for (int i = 0; i < 3; i++) detailsMenu.DropDownItems.Add(new ToolStripMenuItem { Enabled = false });
         detailsMenu.DropDownOpening += (_, _) => UpdateDetailsMenu();
         UpdateDetailsMenu();
-        if (lastChange is { } time)
-            AddMenuItem(new ToolStripMenuItem(T($"IP changed at {time:T}", $"Смена IP · {time:T}")) { Enabled = false });
         if (reopenApps.Length > 0)
         {
             var offer = reopenApps;

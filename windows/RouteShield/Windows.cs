@@ -184,7 +184,7 @@ internal sealed class SettingsToggle : CheckBox
     {
         AccessibleName = title;
         Checked = selected;
-        Size = new Size(42, 24);
+        Size = new Size(36, 21);
         AutoSize = false;
         Margin = new Padding(6, 0, 0, 0);
     }
@@ -215,6 +215,7 @@ internal sealed class SettingsWindow : ShieldWindow
     private readonly CheckBox four, six, country, notify, close, sleep, startup;
     private readonly ComboBox language, details, mode, sleepMode;
     private readonly Button updateButton;
+    private readonly Label availableVersion;
     private readonly SettingsToggle mask;
     private readonly ToolTip helpTips = new() { AutoPopDelay = 20000, ShowAlways = true };
     private readonly Dictionary<Guid, AppClosingRule> ipRules;
@@ -225,8 +226,11 @@ internal sealed class SettingsWindow : ShieldWindow
 
     internal void ShowUpdate(Release? release, bool focus = false)
     {
-        updateButton.Text = release is null ? T("Check for Updates…", "Проверить обновления…") :
-            T($"Download Update {release.DisplayVersion}…", $"Скачать обновление {release.DisplayVersion}…");
+        updateButton.Text = release is null ? T("Check", "Проверить") : T("Install…", "Установить…");
+        availableVersion.Text = release is null ? "" :
+            T($"Version {release.DisplayVersion} is available", $"Доступна версия {release.DisplayVersion}");
+        availableVersion.Visible = release is not null;
+        helpTips.SetToolTip(updateButton, release is null ? null : T("Open the release page", "Открыть страницу релиза"));
         updateButton.UseVisualStyleBackColor = release is null;
         updateButton.BackColor = release is null ? SystemColors.Control : SystemColors.Highlight;
         updateButton.ForeColor = release is null ? SystemColors.ControlText : SystemColors.HighlightText;
@@ -255,12 +259,17 @@ internal sealed class SettingsWindow : ShieldWindow
         ipRules = new(settings.IPClosingRules);
         sleepRules = new(settings.SleepClosingRules);
 
-        updateButton = Button(T("Check for Updates…", "Проверить обновления…"),
+        updateButton = Button(T("Check", "Проверить"),
             async (sender, _) => await RunButton((Button)sender!, update));
-        general.Controls.Add(updateButton);
-        general.Controls.Add(Caption(T("Interface language", "Язык интерфейса")));
+        availableVersion = SecondaryLabel("");
+        availableVersion.Name = "AvailableVersion";
+        availableVersion.Visible = false;
+        general.Controls.Add(Card(general, [Row(T("Check for updates", "Проверка обновлений"), updateButton,
+            subtitles: [SecondaryLabel(T($"Version {Updates.Current}", $"Версия {Updates.Current}")), availableVersion])]));
         language = Picker(["English", "Русский"], settings.Language == "ru" ? 1 : 0);
-        general.Controls.Add(language);
+        language.Width = 155;
+        language.AccessibleName = T("Interface language", "Язык интерфейса");
+        general.Controls.Add(Card(general, [Row(language.AccessibleName, language)]));
         startup = new SettingsToggle(T("Launch at sign-in", "Запускать при входе в Windows"), false);
         try { startup.Checked = WindowsApps.StartsAtLogin; }
         catch (Exception problem) when (TrayApplication.IsFileError(problem)) { startup.Enabled = false; }
@@ -322,40 +331,53 @@ internal sealed class SettingsWindow : ShieldWindow
             }
             UpdateRows();
         }
-        general.Controls.Add(Button(T("Open Configuration File…", "Открыть конфигурационный файл…"), (_, _) =>
+        var config = Button(T("Open…", "Открыть…"), (_, _) =>
         {
             if (File.Exists(Preferences.FilePath)) open(Preferences.FilePath);
             else error(T("The settings file has not been saved yet.", "Файл настроек ещё не сохранён."));
-        }));
+        });
+        general.Controls.Add(Card(general, [Row(T("Configuration file", "Конфигурационный файл"), config)]));
 
         var notifyTitle = T("Notify when the IP changes", "Уведомлять о смене IP");
         notify = new SettingsToggle(notifyTitle, settings.Notify);
         details = Picker(DetailOptions(), (int)settings.Details);
-        var testButton = Button(T("Test Notification", "Проверить уведомление"),
+        var testButton = Button(T("Check", "Проверить"),
             async (sender, _) => await RunButton((Button)sender!, () => test((NotificationDetails)details.SelectedIndex)));
         void SetNotificationControls() => details.Enabled = testButton.Enabled = notify.Checked;
         notify.CheckedChanged += (_, _) => SetNotificationControls();
         SetNotificationControls();
-        notifications.Controls.AddRange([Card(notifications, [Row(notifyTitle, notify)]), Caption(T("Notification details", "Содержимое уведомлений")), details, testButton]);
-        notifications.Controls.Add(Button(T("Open Windows Notifications Settings", "Открыть параметры уведомлений Windows"),
-            (_, _) => open("ms-settings:notifications")));
+        details.Width = 158;
+        details.AccessibleName = T("Notification details", "Содержимое уведомления");
+        var notificationSettings = Button(T("Open…", "Открыть…"), (_, _) => open("ms-settings:notifications"));
+        notifications.Controls.Add(Card(notifications, [
+            Row(notifyTitle, notify),
+            Row(details.AccessibleName, details),
+            Row(T("Test notification", "Проверка уведомлений"), testButton),
+            Row(T("Windows notification settings", "Параметры уведомлений Windows"), notificationSettings)
+        ]));
 
         var maskTitle = T("Hide IP addresses on screen", "Скрывать IP-адреса на экране");
         mask = new SettingsToggle(maskTitle, settings.MaskAddresses);
         var journal = new TextBox
         {
-            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = 428, Height = 290
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Height = 248,
+            Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = CardColor,
+            MinimumSize = new Size(0, 248),
+            Margin = new Padding(12, 8, 12, 12)
         };
-        var journalHelp = Caption(T("Last 150 entries from this session. The log omits IP addresses and file paths.",
-            "Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются."));
-        journalHelp.MaximumSize = new Size(420, 0);
+        var journalHelp = T("Last 150 entries from this session. The log omits IP addresses and file paths.",
+            "Последние 150 записей за этот запуск. IP-адреса и пути к файлам в журнал не записываются.");
         var maskHelp = T("Hides addresses in the menu and the prelaunch check. IP change notifications use their own settings.",
             "Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки.");
-        diagnosticsTab.Controls.AddRange([Card(diagnosticsTab, [Row(maskTitle, mask, help: maskHelp)]), journalHelp, journal,
-            Button(T("Copy Diagnostics", "Скопировать диагностику"), (_, _) =>
-            {
-                if (diagnostics?.Text is { Length: > 0 } text) Clipboard.SetText(text);
-            })]);
+        var copy = Button(T("Copy", "Копировать"), (_, _) =>
+        {
+            if (diagnostics?.Text is { Length: > 0 } text) Clipboard.SetText(text);
+        });
+        diagnosticsTab.Controls.AddRange([
+            Card(diagnosticsTab, [Row(maskTitle, mask, help: maskHelp)]),
+            Card(diagnosticsTab, [Row(T("Event log", "Журнал событий"), help: journalHelp), journal]),
+            Card(diagnosticsTab, [Row(T("Copy diagnostics", "Скопировать диагностику"), copy)])
+        ]);
         void RefreshJournal()
         {
             if (diagnosticsTab.Visible)
@@ -372,11 +394,11 @@ internal sealed class SettingsWindow : ShieldWindow
             Disposed += (_, _) => diagnostics.Changed -= RefreshJournal;
         }
 
-        about.Controls.Add(Caption("Route Shield " + Updates.Current));
-        about.Controls.Add(Caption(T("Public IP monitoring and app launch checks.", "Мониторинг внешнего IP и проверка перед запуском приложений.")));
-        var link = new LinkLabel { Text = T("GitHub repository", "Репозиторий на GitHub"), AutoSize = true };
-        link.LinkClicked += (_, _) => open(Program.Repo);
-        about.Controls.Add(link);
+        var repository = Button(T("Open…", "Открыть…"), (_, _) => open(Program.Repo));
+        about.Controls.Add(Card(about, [
+            Row("Route Shield", subtitles: [SecondaryLabel(T($"Version {Updates.Current}", $"Версия {Updates.Current}"))]),
+            Row(T("GitHub repository", "Репозиторий на GitHub"), repository)
+        ]));
 
         var footer = Footer();
         var save = Button(T("Save", "Сохранить"), (_, _) =>
@@ -415,18 +437,48 @@ internal sealed class SettingsWindow : ShieldWindow
         }
     }
 
+    private static Color CardColor => SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(234, 237, 242);
+
+    private static Label SecondaryLabel(string text) => new()
+    {
+        Text = text, AutoSize = true, ForeColor = SystemColors.GrayText,
+        Margin = new Padding(0, 3, 0, 0)
+    };
+
     private Control Card(FlowLayoutPanel parent, List<Control> rows)
     {
         var card = new TableLayoutPanel
         {
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1,
             Width = 425, Padding = new Padding(1), CellBorderStyle = TableLayoutPanelCellBorderStyle.Single,
-            BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(225, 228, 234)
+            BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(219, 224, 231)
         };
         card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         foreach (var row in rows) card.Controls.Add(row, 0, card.RowCount++);
-        void SizeCard() => card.Width = Math.Max(410, parent.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 8);
-        parent.ClientSizeChanged += (_, _) => SizeCard();
+        void SizeCard()
+        {
+            // Reserve the same gutter on every tab, even without a vertical scroll bar.
+            if (card.IsDisposed) return;
+            int tabPadding = parent.Parent?.Padding.Horizontal ?? 0;
+            int width = Math.Max(0, tabs.DisplayRectangle.Width - tabPadding -
+                SystemInformation.VerticalScrollBarWidth - card.Margin.Horizontal - 2);
+            if (width == 0) return;
+            card.MinimumSize = card.MaximumSize = new Size(width, 0);
+            card.Width = width;
+        }
+        tabs.SizeChanged += (_, _) => SizeCard();
+        card.SizeChanged += (_, _) =>
+        {
+            if (card.Width < 20 || card.Height < 20 || SystemInformation.HighContrast) return;
+            using var shape = new GraphicsPath();
+            const int diameter = 20;
+            shape.AddArc(0, 0, diameter, diameter, 180, 90);
+            shape.AddArc(card.Width - diameter, 0, diameter, diameter, 270, 90);
+            shape.AddArc(card.Width - diameter, card.Height - diameter, diameter, diameter, 0, 90);
+            shape.AddArc(0, card.Height - diameter, diameter, diameter, 90, 90);
+            shape.CloseFigure();
+            card.Region = new Region(shape);
+        };
         SizeCard();
         return card;
     }
@@ -456,12 +508,13 @@ internal sealed class SettingsWindow : ShieldWindow
 
     private sealed class HelpMark : Control
     {
-        protected override Size DefaultSize => new(16, 16);
+        protected override Size DefaultSize => new(24, 24);
 
         protected override void OnPaint(PaintEventArgs paint)
         {
             paint.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var bounds = Rectangle.Inflate(ClientRectangle, -2, -2);
+            int diameter = (int)Math.Round(14 * DeviceDpi / 96.0);
+            var bounds = new Rectangle((Width - diameter) / 2, (Height - diameter) / 2, diameter, diameter);
             using var outline = new Pen(SystemColors.GrayText);
             paint.Graphics.DrawEllipse(outline, bounds);
             TextRenderer.DrawText(paint.Graphics, "!", SystemFonts.MenuFont ?? Font, ClientRectangle,
@@ -470,9 +523,10 @@ internal sealed class SettingsWindow : ShieldWindow
         }
     }
 
-    private Control Row(string title, Control? toggle = null, Control? picker = null, Control? icon = null, string? help = null)
+    private Control Row(string title, Control? toggle = null, Control? picker = null, Control? icon = null,
+        string? help = null, Label[]? subtitles = null)
     {
-        Color background = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(236, 239, 244);
+        Color background = CardColor;
         var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(9, 6, 9, 6), BackColor = background,
             ColumnCount = 4, RowCount = 1 };
@@ -483,7 +537,22 @@ internal sealed class SettingsWindow : ShieldWindow
         if (icon is not null) { icon.Anchor = AnchorStyles.Left; row.Controls.Add(icon, 0, 0); }
         var label = new Label { Text = title, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
             MinimumSize = new Size(28, 26) };
-        row.Controls.Add(help is null ? label : WithHelp(label, help), 1, 0);
+        Control heading = help is null ? label : WithHelp(label, help);
+        if (subtitles is not null)
+        {
+            var text = new FlowLayoutPanel
+            {
+                AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                Margin = Padding.Empty, Anchor = AnchorStyles.Left
+            };
+            label.AutoSize = true;
+            label.Dock = DockStyle.None;
+            heading.Margin = Padding.Empty;
+            text.Controls.Add(heading);
+            text.Controls.AddRange(subtitles);
+            heading = text;
+        }
+        row.Controls.Add(heading, 1, 0);
         if (picker is not null) { picker.Anchor = AnchorStyles.Right; row.Controls.Add(picker, 2, 0); }
         if (toggle is not null) { toggle.Anchor = AnchorStyles.Right; toggle.BackColor = background; row.Controls.Add(toggle, 3, 0); }
         return row;

@@ -12,11 +12,9 @@
 "Страна соединения:" = "Connection country:";
 "Определяю…" = "Looking up…";
 "не определена" = "unavailable";
-"Мониторинг включён · смена IP ещё не обнаружена" = "Monitoring on · No IP change detected yet";
 "Список приложений пуст" = "No apps in the list";
 " (не найдено)" = " (not found)";
 "Добавить приложения…" = "Add Apps…";
-"Открыть конфигурационный файл…" = "Open Configuration File…";
 "Создать или обновить ярлыки для Dock" = "Create or Update Dock Shortcuts";
 "Настройки…" = "Settings…";
 "Выйти из " = "Quit ";
@@ -33,7 +31,6 @@
 "Принудительное завершение приложений" = "Force-quit apps";
 "Route Shield завершит запущенные приложения из списка при смене внешнего IP, в том числе после подключения или отключения VPN. Несохранённые данные могут потеряться." = "Route Shield will close running apps on your list if your public IP changes, including after connecting to or disconnecting from a VPN. You may lose unsaved changes.";
 "Основные" = "General";
-"Проверить обновления…" = "Check for Updates…";
 "Проверяю обновления…" = "Checking for updates…";
 "Версия %@" = "Version %@";
 "Доступна версия %@…" = "Version %@ Available…";
@@ -61,7 +58,6 @@
 "Принудительно закрывать приложения при смене IP" = "Force-quit apps when the IP changes";
 "Несохранённые данные могут потеряться." = "Unsaved changes may be lost.";
 "Запускать при входе" = "Open at login";
-"Разрешить запуск при входе…" = "Allow Launch at Login…";
 "О нас" = "About Us";
 "Репозиторий на GitHub" = "GitHub repository";
 "Добавить приложения" = "Add Apps";
@@ -80,7 +76,6 @@
 "Route Shield принудительно завершит запущенные приложения из списка. Несохранённые данные могут потеряться." = "Route Shield will force-quit running apps in the list. Unsaved changes may be lost.";
 "Отмена" = "Cancel";
 "Включить" = "Enable";
-"Смена IP · " = "IP changed · ";
 " · ошибка в .env" = " · .env error";
 " · запросов на закрытие %lu из %lu" = " · force-quit requests %lu of %lu";
 "Внешний IP изменился" = "Public IP changed";
@@ -119,7 +114,6 @@
 "Режим закрытия при уходе в сон" = "Closing mode on sleep";
 "При закрытии крышки настройка срабатывает, если компьютер уходит в сон. Приложение может не успеть закрыться до сна." = "Closing the lid triggers this setting when the computer goes to sleep. Apps may need more time than the system allows.";
 "Скрыть сообщение об обновлении" = "Dismiss update message";
-"Скачать обновление %@…" = "Download Update %@…";
 "Что нового в Route Shield %@" = "What’s New in Route Shield %@";
 "Автозапуск" = "Startup";
 
@@ -159,3 +153,16 @@
 "Результат закрытия приложений" = "App closing results";
 "Открыть приложения (%lu)?" = "Open apps (%lu)?";
 "Скрывает адреса в меню и окне проверки перед запуском. Уведомления о смене IP используют свои настройки." = "Hides addresses in the menu and the prelaunch check. IP change notifications use their own settings.";
+"Смена IP: не обнаружена" = "IP change: not detected";
+"Смена IP: %@" = "IP change: %@";
+"Установить…" = "Install…";
+"Проверяю…" = "Checking…";
+"Проверить" = "Check";
+"Проверка обновлений" = "Check for updates";
+"Разрешить…" = "Allow…";
+"Разрешение на автозапуск" = "Launch at login permission";
+"Открыть…" = "Open…";
+"Конфигурационный файл" = "Configuration file";
+"Проверка уведомлений" = "Test notification";
+"Журнал событий" = "Event log";
+"Копировать" = "Copy";

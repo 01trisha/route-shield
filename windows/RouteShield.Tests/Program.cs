@@ -143,10 +143,12 @@ internal static class Program
                 tabs.SelectedIndex = 1;
                 window.ShowUpdate(Release.Available("windows-v99.0.0-beta.2"), focus: true);
                 var button = (Button)window.ActiveControl!;
-                Require(tabs.SelectedIndex == 0 && button.Focused && button.Text == "Download Update 99.0.0-beta.2…",
-                    "Update activation opens General and focuses the download button");
+                Require(tabs.SelectedIndex == 0 && button.Focused && button.Text == "Install…",
+                    "Update activation opens General and focuses the install button");
+                Require(button.Parent!.Controls.Find("AvailableVersion", true).Single().Text == "Version 99.0.0-beta.2 is available",
+                    "The update card shows the available version separately from the install button");
                 window.ShowUpdate(null);
-                Require(button.Text == "Check for Updates…", "Clearing the available release restores the check button");
+                Require(button.Text == "Check", "Clearing the available release restores the check button");
             }
             catch (Exception error) { failure = error; }
             finally { window.Close(); }
